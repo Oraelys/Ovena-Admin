@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "881093659695",
+    "project_id": "ovena-admin",
+    "storage_bucket": "ovena-admin.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:881093659695:android:c50a29fdb7db4424a40ada",
+        "android_client_info": {
+          "package_name": "com.oraelys.Admin_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBswdbDIECNtOdGSJV-7wAuwNFyHDxckJM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
