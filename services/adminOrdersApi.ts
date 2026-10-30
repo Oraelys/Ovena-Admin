@@ -28,8 +28,8 @@
  * first time this actually runs.
  */
 
-const BASE_URL = 'https://ovena-backend-production.up.railway.app';
-const LOG_TAG = '[adminOrdersApi]';
+const BASE_URL = "https://ovena-backend-production.up.railway.app";
+const LOG_TAG = "[adminOrdersApi]";
 const PAGE_SIZE = 100;
 
 export class AdminOrdersApiError extends Error {
@@ -39,7 +39,7 @@ export class AdminOrdersApiError extends Error {
     super(message);
     this.status = status;
     this.endpoint = endpoint;
-    this.name = 'AdminOrdersApiError';
+    this.name = "AdminOrdersApiError";
   }
 }
 
@@ -71,18 +71,22 @@ export interface AdminOrderDetail extends AdminOrderSummary {
 
 // ── Shared raw-text-first request helper (GET + POST) ──────────────────────
 async function requestJSON<T>(
-  method: 'GET' | 'POST',
+  method: "GET" | "POST",
   endpoint: string,
   accessToken: string,
   body?: Record<string, unknown>,
 ): Promise<T> {
-  console.log(`${LOG_TAG} 🌐 ${method} →`, endpoint, body ? JSON.stringify(body) : '');
+  console.log(
+    `${LOG_TAG} 🌐 ${method} →`,
+    endpoint,
+    body ? JSON.stringify(body) : "",
+  );
 
   const res = await fetch(`${BASE_URL}${endpoint}`, {
     method,
     headers: {
       Authorization: `Bearer ${accessToken}`,
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(body ? { "Content-Type": "application/json" } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
@@ -93,7 +97,10 @@ async function requestJSON<T>(
   try {
     data = rawText ? JSON.parse(rawText) : {};
   } catch {
-    console.error(`${LOG_TAG} ❌ Non-JSON response [${method} ${endpoint}]:`, rawText.slice(0, 300));
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response [${method} ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
     throw new AdminOrdersApiError(
       `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
       res.status,
@@ -102,8 +109,14 @@ async function requestJSON<T>(
   }
 
   if (!res.ok) {
-    console.error(`${LOG_TAG} ❌ Backend error [${method} ${endpoint}]:`, JSON.stringify(data, null, 2));
-    const message = data?.message ?? data?.detail ?? `Request failed (${res.status}) for ${endpoint}`;
+    console.error(
+      `${LOG_TAG} ❌ Backend error [${method} ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    const message =
+      data?.message ??
+      data?.detail ??
+      `Request failed (${res.status}) for ${endpoint}`;
     throw new AdminOrdersApiError(message, res.status, endpoint);
   }
 
@@ -115,8 +128,8 @@ export async function fetchAdminOrders(
   { limit = PAGE_SIZE, offset = 0 }: { limit?: number; offset?: number } = {},
 ): Promise<AdminOrdersPage> {
   const endpoint = `/api/admin/orders/?limit=${limit}&offset=${offset}`;
-  const data = await requestJSON<AdminOrdersPage>('GET', endpoint, accessToken);
-  console.log(`${LOG_TAG} ✅ ${data.results?.length ?? 0} of ${data.count ?? '?'} total orders`);
+  const data = await requestJSON<AdminOrdersPage>("GET", endpoint, accessToken);
+  // console.log(`${LOG_TAG} ✅ ${data.results?.length ?? 0} of ${data.count ?? '?'} total orders`);
   return data;
 }
 
@@ -125,8 +138,15 @@ export async function fetchAdminOrderDetail(
   orderId: number,
 ): Promise<AdminOrderDetail> {
   const endpoint = `/api/admin/orders/${orderId}/`;
-  const data = await requestJSON<AdminOrderDetail>('GET', endpoint, accessToken);
-  console.log(`${LOG_TAG} ✅ order #${orderId} detail:`, JSON.stringify(data, null, 2));
+  const data = await requestJSON<AdminOrderDetail>(
+    "GET",
+    endpoint,
+    accessToken,
+  );
+  // console.log(
+  //   `${LOG_TAG} ✅ order #${orderId} detail:`,
+  //   JSON.stringify(data, null, 2),
+  // );
   return data;
 }
 
@@ -137,8 +157,14 @@ export async function forceOrderStatus(
   reason: string,
 ): Promise<any> {
   const endpoint = `/api/admin/orders/${orderId}/force-status/`;
-  const data = await requestJSON<any>('POST', endpoint, accessToken, { status, reason });
-  console.log(`${LOG_TAG} ✅ force-status response [order #${orderId}]:`, JSON.stringify(data, null, 2));
+  const data = await requestJSON<any>("POST", endpoint, accessToken, {
+    status,
+    reason,
+  });
+  console.log(
+    `${LOG_TAG} ✅ force-status response [order #${orderId}]:`,
+    JSON.stringify(data, null, 2),
+  );
   return data;
 }
 
@@ -148,9 +174,15 @@ export async function assignDriverToOrder(
   driverId: number,
 ): Promise<any> {
   const endpoint = `/api/admin/orders/${orderId}/assign-driver/`;
-  const data = await requestJSON<any>('POST', endpoint, accessToken, { driver_id: driverId });
-  console.log(`${LOG_TAG} ✅ assign-driver response [order #${orderId}]:`, JSON.stringify(data, null, 2));
+  const data = await requestJSON<any>("POST", endpoint, accessToken, {
+    driver_id: driverId,
+  });
+  console.log(
+    `${LOG_TAG} ✅ assign-driver response [order #${orderId}]:`,
+    JSON.stringify(data, null, 2),
+  );
   return data;
 }
 
 export { PAGE_SIZE as ADMIN_ORDERS_PAGE_SIZE };
+
