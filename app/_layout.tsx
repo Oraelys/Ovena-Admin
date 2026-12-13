@@ -61,6 +61,11 @@ export const unstable_settings = {
 
 const messaging = getMessaging();
 
+// Registered once at module load (not inside a component).
+setBackgroundMessageHandler(messaging, async (remoteMessage) => {
+  console.log("Message handled in the background!", remoteMessage);
+});
+
 const LOG_TAG = "[RootLayout]";
 
 function RootNavigator() {
@@ -72,9 +77,6 @@ function RootNavigator() {
   useNotifications();
 
   // Register background handler
-  setBackgroundMessageHandler(messaging, async (remoteMessage) => {
-    console.log("Message handled in the background!", remoteMessage);
-  });
 
   useEffect(() => {
     if (initializing) {

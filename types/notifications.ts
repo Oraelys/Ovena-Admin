@@ -39,3 +39,56 @@ export const ADMIN_NOTIFICATION_LABEL: Record<string, string> = {
   driver_assigned: 'Driver manually assigned',
   status_override: 'Order status manually overridden',
 };
+
+/**
+ * types/notifications.ts
+ *
+ *   POST /api/admin/notifications/send/
+ *
+ * One endpoint for bulk AND individual sends. The documented example body
+ * carries every field; they're all alternatives rather than all required:
+ *
+ *   recipients:  user_id | user_ids      — specific users
+ *                audience | audiences    — whole groups
+ *   content:     notification_type, title, body
+ *                payload_json            — a JSON *string* of extra data
+ *   delivery:    push                    — send as a device push
+ *
+ * The app sends ONE form of each pair (a single value when there's one
+ * target, an array when several) — never both. See utils/notifications.ts.
+ *
+ * ⚠️ UNVERIFIED: the request shape is from the example body; the RESPONSE
+ * shape wasn't provided, so it's typed loosely and logged.
+ *
+ * (types/ops.ts has an older, narrower NotificationAudience — everyone /
+ * customers / restaurants / riders — used by the mock; unrelated to these.)
+ */
+
+export type PushAudience =
+  | 'all'
+  | 'customers'
+  | 'drivers'
+  | 'businesses'
+  | 'business_admins'
+  | 'business_staff'
+  | 'admins';
+
+export interface SendNotificationBody {
+  user_id?: number;
+  user_ids?: number[];
+  audience?: PushAudience;
+  audiences?: PushAudience[];
+  /** Only "system" is known from the example. */
+  notification_type: string;
+  title: string;
+  body: string;
+  /** A JSON-encoded string, e.g. '{"screen":"orders"}'. */
+  payload_json?: string;
+  push: boolean;
+}
+
+/** Response shape not documented — treat as an opaque object. */
+export type SendNotificationResponse = Record<string, unknown> & {
+  detail?: string;
+  message?: string;
+};

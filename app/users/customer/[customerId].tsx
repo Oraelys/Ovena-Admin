@@ -1,7 +1,22 @@
 /**
  * app/users/customer/[customerId].tsx
  *
- * Customer profile viewer. Actions stubbed with console.log.
+ * Customer profile viewer. The profile content below (name, spending,
+ * orders, referrals...) is still MOCK data from getMockCustomer.
+ *
+ * ── Account card (REAL) ──
+ * The "Account" card is the one live part: it fetches the actual user
+ * (GET /api/admin/users/{id}/) and offers Reset Password and Change Status
+ * (the "Account active" switch + reason). Because the rest of the page is
+ * mock, the card only activates when `customerId` is a plain numeric id;
+ * for anything else (sample ids) it shows a "sample customer" note and no
+ * actions — so an action can never be fired at a user the page isn't
+ * really showing. Check the identity in the card against what you expect
+ * before changing anything: it displays the REAL account's email/phone.
+ *
+ * The former mock account-status / "Reset Password" stubs are replaced
+ * by that card. The pill beside the name still reflects the MOCK sample
+ * data (labelled Inactive). Other actions remain console.log stubs.
  */
 
 import React, { useMemo } from 'react';
@@ -10,6 +25,7 @@ import { useLocalSearchParams, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
 import ScreenWrapper from '@/components/ScreenWrapper';
+import { AccountActionsCard } from '@/components/users/AccountActionsCard';
 import { useTheme } from '@/context/ThemeContext';
 import { Spacing, Radius, FontFamily } from '@/constants/theme';
 import { getMockCustomer } from '@/data/mockEntities';
@@ -18,6 +34,8 @@ export default function CustomerProfileScreen() {
   const { customerId } = useLocalSearchParams<{ customerId: string }>();
   const { colors } = useTheme();
   const customer = useMemo(() => getMockCustomer(customerId ?? ''), [customerId]);
+
+  const accountUserId = /^\d+$/.test(customerId ?? '') ? Number(customerId) : null;
 
   const runAction = (action: string) => {
     console.log(`🧑 [CustomerProfile] ${action}`, customer.customerId);
@@ -32,10 +50,15 @@ export default function CustomerProfileScreen() {
           <Text style={[styles.subtle, { color: colors.onSurfaceVariant }]}>{customer.address}</Text>
           {customer.suspended && (
             <View style={[styles.pill, { backgroundColor: colors.errorContainer, alignSelf: 'flex-start' }]}>
-              <Text style={[styles.pillText, { color: colors.onErrorContainer }]}>Suspended</Text>
+              <Text style={[styles.pillText, { color: colors.onErrorContainer }]}>Inactive</Text>
             </View>
           )}
         </View>
+
+        <AccountActionsCard
+          userId={accountUserId}
+          emptyMessage="Sample customer — not linked to a real user account, so account actions are unavailable."
+        />
 
         <Section title="Activity" colors={colors}>
           <InfoRow label="Total orders" value={`${customer.totalOrders}`} colors={colors} />
@@ -71,11 +94,9 @@ export default function CustomerProfileScreen() {
         </Section>
 
         <View style={styles.actionsGrid}>
-          <ActionButton label="Suspend Account" icon="pause-circle-outline" onPress={() => runAction('suspend')} colors={colors} accent="error" />
           <ActionButton label="Refund" icon="cash-outline" onPress={() => runAction('refund')} colors={colors} />
           <ActionButton label="Credit Wallet" icon="wallet-outline" onPress={() => runAction('credit_wallet')} colors={colors} accent="lava" />
           <ActionButton label="Issue Coupon" icon="pricetag-outline" onPress={() => runAction('issue_coupon')} colors={colors} accent="lava" />
-          <ActionButton label="Reset Password" icon="key-outline" onPress={() => runAction('reset_password')} colors={colors} />
         </View>
       </ScrollView>
     </ScreenWrapper>

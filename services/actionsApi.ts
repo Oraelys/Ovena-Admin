@@ -9,7 +9,7 @@
  * same convention, applied here as AppDataApiError (passive) vs.
  * SupportActionsApiError (active) so a failure's origin is identifiable
  * from its error class alone, not just its message.
- *  
+ *
  *
  * Endpoints covered:
  *   GET  /api/admin/support/tickets/                 (paginated, limit+offset)
@@ -17,9 +17,10 @@
  *   POST /api/admin/support/tickets/{id}/messages/    (send message + attachments)
  *  POST /api/admin/support/tickets/{id}/close/       (close ticket)
  * POST /api/admin/support/tickets/{id}/reopen/      (reopen ticket)
+ * POST /api/admin/support/tickets/{id}/assign/      (assign ticket to agent)
  *  POST /api/admin/change-password/                  (change admin password)
  * POST /api/admin/logout/                           (server-side logout)
- * 
+ *
  *
  * Same raw-text-first parsing + emoji-tagged console logging convention as
  * appDataApi.ts and authApi.ts, so Metro logs read consistently across files.
@@ -39,7 +40,38 @@ import {
   UpdateCouponPayload,
 } from "../types/appData";
 
+import {
+  AdminSettingsPatch,
+  UpdateAdminSettingsResponse,
+} from "../types/adminSettings";
 import { OwnerRole, TicketPriority, TicketStatus } from "../types/appData";
+import {
+  BusinessOnboardingResponse,
+  BusinessStatusAction,
+  BusinessStatusResponse,
+} from "../types/businessManagement";
+import {
+  ApproveDriverResponse,
+  DriverStatusAction,
+  DriverStatusResponse,
+  ReviewDocumentPayload,
+  ReviewDocumentResponse,
+} from "../types/driverManagement";
+import {
+  BusinessCommission,
+  CreditWalletPayload,
+  CreditWalletResponse,
+  UpdateCommissionResponse,
+} from "../types/finance";
+import {
+  SendNotificationBody,
+  SendNotificationResponse,
+} from "../types/notifications";
+import {
+  ResetPasswordResponse,
+  UpdateUserStatusPayload,
+  UpdateUserStatusResponse,
+} from "../types/userActions";
 
 const BASE_URL = "https://ovena-backend-production.up.railway.app";
 const LOG_TAG = "[ActionsApi]";
@@ -407,27 +439,20 @@ export async function createSpinWheel(
   return data as SpinWheel;
 }
 
+// ── POST /api/admin/support/tickets/{id}/assign/ ───────────────────────────
 // ── POST /api/admin/support/tickets/{id}/close/ ────────────────────────────
 // ── POST /api/admin/support/tickets/{id}/reopen/ ───────────────────────────
 
 /**
- * Confirmed request shape (both endpoints — same body schema, only
- * status/closed_at differ in intent):
- *   { id, category, subject, description, status, priority, is_blocking, closed_at, owner_role }
+ * All three share the Swagger ticket-resource body. Notes:
  *
- * ⚠️ UNVERIFIED — sending the full resource to what's conceptually a
- * status-toggle action is unusual, and two fields are unconfirmed:
- *
- *  1. `description` — not present anywhere on SupportTicket from the list
- *     endpoint (only category/subject exist there, no description). Sent
- *     as '' below since there's no real source for a value. If the
- *     backend rejects an empty description, the error log below will
- *     show it immediately.
- *  2. `closed_at` on REOPEN — the sample payload for reopen still shows a
- *     populated closed_at, which may just be a copy of the close example
- *     rather than real reopen semantics. Sent as `null` here (a reopened
- *     ticket logically shouldn't carry a close timestamp) — flip to a
- *     real timestamp if the backend rejects null.
+ *  1. `description` is required by Swagger but isn't on list rows — sent as
+ *     ''. If the backend rejects it, the field error is now surfaced in the
+ *     thrown message (see ticketPost).
+ *  2. `assigned_to` / `assigned_identifier` aren't in the Swagger schema and
+ *     the backend doesn't handle them YET — sent anyway on purpose, so it
+ *     works the moment the backend catches up. Remove the two lines in
+ *     buildTicketActionBody if a strict backend ever rejects unknown keys.
  */
 export interface TicketActionPayload {
   id: string;
@@ -439,24 +464,114 @@ export interface TicketActionPayload {
   is_blocking: boolean;
   closed_at: string | null;
   owner_role: OwnerRole;
+  assigned_to?: number | null;
+  assigned_identifier?: string | null;
+}
+
+export interface TicketAssignee {
+  id: number;
+  identifier: string; // email / phone shown in the UI
 }
 
 function buildTicketActionBody(
   ticket: SupportTicket,
   status: TicketStatus,
   closedAt: string | null,
+  assignee?: TicketAssignee | null,
 ): TicketActionPayload {
   return {
     id: ticket.id,
     category: ticket.category,
     subject: ticket.subject,
-    description: "", // ⚠️ see header note — not available from the list endpoint
+    description: "", // ⚠️ see note 1
     status,
     priority: ticket.priority,
     is_blocking: ticket.is_blocking,
     closed_at: closedAt,
     owner_role: ticket.owner_role,
+    assigned_to: assignee ? assignee.id : (ticket.assigned_to ?? null),
+    assigned_identifier: assignee
+      ? assignee.identifier
+      : (ticket.assigned_identifier ?? null),
   };
+}
+
+// Always throws SupportActionsApiError (postOrPutJSON throws the coupons
+// error class, which hid the backend's real message from support.tsx).
+async function ticketPost(
+  endpoint: string,
+  body: TicketActionPayload,
+  accessToken: string,
+): Promise<any> {
+  console.log(`${LOG_TAG} 🌐 POST →`, endpoint, JSON.stringify(body, null, 2));
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [POST ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new SupportActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [POST ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    // DRF field errors look like { "description": ["..."] } — render readably.
+    const fieldErrors =
+      data && typeof data === "object" && !data.message && !data.detail
+        ? Object.entries(data)
+            .map(
+              ([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" ") : String(v)}`,
+            )
+            .join("\n")
+        : "";
+    const message =
+      data?.message ??
+      data?.detail ??
+      (fieldErrors || `Request failed (${res.status}) for ${endpoint}`);
+    throw new SupportActionsApiError(message, res.status, endpoint);
+  }
+
+  return data;
+}
+
+export async function assignTicket(
+  ticket: SupportTicket,
+  assignee: TicketAssignee,
+  accessToken: string,
+): Promise<SupportTicket> {
+  const endpoint = `/api/admin/support/tickets/${ticket.id}/assign/`;
+  const body = buildTicketActionBody(
+    ticket,
+    ticket.status,
+    ticket.closed_at ?? null,
+    assignee,
+  );
+  const data = await ticketPost(endpoint, body, accessToken);
+  console.log(
+    `${LOG_TAG} ✅ Ticket assigned [id ${ticket.id}] → ${assignee.id}:`,
+    data,
+  );
+  return (data?.data ?? data) as SupportTicket;
 }
 
 export async function closeTicket(
@@ -469,12 +584,7 @@ export async function closeTicket(
     "closed",
     new Date().toISOString(),
   );
-  const data = await postOrPutJSON(
-    "POST",
-    endpoint,
-    body as unknown as Record<string, unknown>,
-    accessToken,
-  );
+  const data = await ticketPost(endpoint, body, accessToken);
   console.log(`${LOG_TAG} ✅ Ticket closed [id ${ticket.id}]:`, data);
   return (data?.data ?? data) as SupportTicket;
 }
@@ -485,12 +595,7 @@ export async function reopenTicket(
 ): Promise<SupportTicket> {
   const endpoint = `/api/admin/support/tickets/${ticket.id}/reopen/`;
   const body = buildTicketActionBody(ticket, "open", null);
-  const data = await postOrPutJSON(
-    "POST",
-    endpoint,
-    body as unknown as Record<string, unknown>,
-    accessToken,
-  );
+  const data = await ticketPost(endpoint, body, accessToken);
   console.log(`${LOG_TAG} ✅ Ticket reopened [id ${ticket.id}]:`, data);
   return (data?.data ?? data) as SupportTicket;
 }
@@ -530,3 +635,859 @@ export async function adminLogoutRequest(accessToken: string): Promise<void> {
     );
   }
 }
+
+// ════════════════════════════════════════════════════════════════════════════
+// FINANCE ACTIONS
+//
+//   POST /api/admin/users/{user_id}/credit-wallet/                  (FINANCE, ADMIN, OWNER)
+//   GET  /api/admin/employees/businesses/{business_id}/commission/   (any admin)
+//   POST /api/admin/employees/businesses/{business_id}/commission/   (FINANCE, ADMIN, OWNER, OPERATIONS)
+//
+// (The read-only GET /api/admin/finance/dashboard/ lives in appDataApi.ts.)
+//
+// ⚠️ ALL response shapes are UNVERIFIED — typed from the Swagger report.
+// Logs are kept active so the real payloads show up in Metro.
+// ════════════════════════════════════════════════════════════════════════════
+
+class FinanceActionsApiError extends Error {
+  status: number;
+  endpoint: string;
+  constructor(message: string, status: number, endpoint: string) {
+    super(message);
+    this.status = status;
+    this.endpoint = endpoint;
+    this.name = "FinanceActionsApiError";
+  }
+}
+
+// Handles GET (no body) and POST in one place so finance failures always
+// surface as FinanceActionsApiError — the shared postOrPutJSON above throws
+// CouponsActionsApiError, which would mislabel the origin of a finance error.
+async function financeRequest<T>(
+  method: "GET" | "POST",
+  endpoint: string,
+  accessToken: string,
+  body?: Record<string, unknown>,
+): Promise<T> {
+  console.log(
+    `${LOG_TAG} 🌐 ${method} →`,
+    endpoint,
+    body ? JSON.stringify(body, null, 2) : "",
+  );
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [${method} ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new FinanceActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [${method} ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    const message =
+      data?.message ??
+      data?.detail ??
+      `Request failed (${res.status}) for ${endpoint}`;
+    throw new FinanceActionsApiError(message, res.status, endpoint);
+  }
+
+  return data as T;
+}
+
+// ── POST /api/admin/users/{user_id}/credit-wallet/ ──────────────────────────
+// Money movement. The Swagger spec shows no idempotency key, so callers
+// must guard against double-submits (the finance screen disables the
+// button while in flight and asks for confirmation first).
+export async function creditUserWallet(
+  userId: number | string,
+  payload: CreditWalletPayload,
+  accessToken: string,
+): Promise<CreditWalletResponse> {
+  const body: Record<string, unknown> = {
+    amount_ngn: payload.amount_ngn,
+    reason: payload.reason,
+  };
+  if (payload.notes && payload.notes.trim()) body.notes = payload.notes.trim();
+
+  const data = await financeRequest<CreditWalletResponse>(
+    "POST",
+    `/api/admin/users/${userId}/credit-wallet/`,
+    accessToken,
+    body,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Wallet credited [user ${userId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── GET /api/admin/employees/businesses/{business_id}/commission/ ──────────
+export async function fetchBusinessCommission(
+  businessId: number | string,
+  accessToken: string,
+): Promise<BusinessCommission> {
+  const data = await financeRequest<BusinessCommission>(
+    "GET",
+    `/api/admin/employees/businesses/${businessId}/commission/`,
+    accessToken,
+  );
+  console.log(
+    `${LOG_TAG} 🏢 commission [business ${businessId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── POST /api/admin/employees/businesses/{business_id}/commission/ ─────────
+export async function updateBusinessCommission(
+  businessId: number | string,
+  commissionRate: string, // percent as decimal string, e.g. "12.50"
+  accessToken: string,
+): Promise<UpdateCommissionResponse> {
+  const data = await financeRequest<UpdateCommissionResponse>(
+    "POST",
+    `/api/admin/employees/businesses/${businessId}/commission/`,
+    accessToken,
+    // The endpoint spec lists business_id in the body as well as the path.
+    { business_id: Number(businessId), commission_rate: commissionRate },
+  );
+  console.log(
+    `${LOG_TAG} ✅ Commission updated [business ${businessId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+export { FinanceActionsApiError };
+
+// ════════════════════════════════════════════════════════════════════════════
+// USER ACCOUNT ACTIONS
+//
+//   POST  /api/admin/users/{user_id}/reset-password/  (SUPPORT, SUPERVISOR, ADMIN, OWNER)
+//   PATCH /api/admin/users/{user_id}/status/          (SUPERVISOR, ADMIN, OWNER, OPERATIONS)
+//
+// ⚠️ Response shapes UNVERIFIED (typed from the Swagger report).
+//
+// 🔒 Both request and response here can carry passwords, so every log in
+// this section goes through redact(): any key containing "password" is
+// printed as "***". Don't add logs that bypass it.
+// ════════════════════════════════════════════════════════════════════════════
+
+class UserActionsApiError extends Error {
+  status: number;
+  endpoint: string;
+  constructor(message: string, status: number, endpoint: string) {
+    super(message);
+    this.status = status;
+    this.endpoint = endpoint;
+    this.name = "UserActionsApiError";
+  }
+}
+
+const SENSITIVE_KEY = /password/i;
+
+function redact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+        k,
+        SENSITIVE_KEY.test(k) ? "***" : redact(v),
+      ]),
+    );
+  }
+  return value;
+}
+
+async function userActionRequest<T>(
+  method: "POST" | "PATCH",
+  endpoint: string,
+  accessToken: string,
+  body: Record<string, unknown>,
+): Promise<T> {
+  console.log(
+    `${LOG_TAG} 🌐 ${method} →`,
+    endpoint,
+    JSON.stringify(redact(body)),
+  );
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [${method} ${endpoint}] (HTTP ${res.status})`,
+    );
+    throw new UserActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [${method} ${endpoint}]:`,
+      JSON.stringify(redact(data), null, 2),
+    );
+    const message =
+      data?.message ??
+      data?.detail ??
+      `Request failed (${res.status}) for ${endpoint}`;
+    throw new UserActionsApiError(message, res.status, endpoint);
+  }
+
+  return data as T;
+}
+
+// ── POST /api/admin/users/{user_id}/reset-password/ ─────────────────────────
+// `newPassword` empty / whitespace-only / undefined → omitted from the body,
+// so the server generates a secure 12-character password.
+export async function resetUserPassword(
+  userId: number | string,
+  newPassword: string | undefined,
+  accessToken: string,
+): Promise<ResetPasswordResponse> {
+  const body: Record<string, unknown> =
+    newPassword && newPassword.trim() ? { new_password: newPassword } : {};
+
+  const data = await userActionRequest<ResetPasswordResponse>(
+    "POST",
+    `/api/admin/users/${userId}/reset-password/`,
+    accessToken,
+    body,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Password reset [user ${userId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(redact(data), null, 2),
+  );
+  return data;
+}
+
+// ── PATCH /api/admin/users/{user_id}/status/ ────────────────────────────────
+export async function updateUserStatus(
+  userId: number | string,
+  payload: UpdateUserStatusPayload,
+  accessToken: string,
+): Promise<UpdateUserStatusResponse> {
+  const body: Record<string, unknown> = { is_active: payload.is_active };
+  if (payload.reason && payload.reason.trim())
+    body.reason = payload.reason.trim();
+
+  const data = await userActionRequest<UpdateUserStatusResponse>(
+    "PATCH",
+    `/api/admin/users/${userId}/status/`,
+    accessToken,
+    body,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Status updated [user ${userId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(redact(data), null, 2),
+  );
+  return data;
+}
+
+export { UserActionsApiError };
+
+// ════════════════════════════════════════════════════════════════════════════
+// DRIVER MANAGEMENT ACTIONS
+//
+//   POST /api/admin/employees/drivers/{driver_id}/approve/
+//   POST /api/admin/employees/drivers/{driver_id}/status/
+//        { action: "approve" | "suspend" | "block" | "activate", reason }
+//   POST /api/admin/employees/drivers/{driver_id}/documents/{document_id}/review/
+//        { status: "approved" | "rejected", rejection_reason }
+//
+// Roles: SUPERVISOR, ADMIN, OPERATIONS, OWNER (document review also SUPPORT).
+// The driver LIST and a driver's DOCUMENTS are reads → appDataApi.ts.
+//
+// ⚠️ Response shapes UNVERIFIED (typed from the Swagger report).
+// ════════════════════════════════════════════════════════════════════════════
+
+class DriverActionsApiError extends Error {
+  status: number;
+  endpoint: string;
+  constructor(message: string, status: number, endpoint: string) {
+    super(message);
+    this.status = status;
+    this.endpoint = endpoint;
+    this.name = "DriverActionsApiError";
+  }
+}
+
+// POST with an optional JSON body (approve sends none). Errors always
+// surface as DriverActionsApiError so a driver-action failure is
+// identifiable from its class.
+async function driverRequest<T>(
+  endpoint: string,
+  accessToken: string,
+  body?: Record<string, unknown>,
+): Promise<T> {
+  console.log(
+    `${LOG_TAG} 🌐 POST →`,
+    endpoint,
+    body ? JSON.stringify(body, null, 2) : "(no body)",
+  );
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [POST ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new DriverActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [POST ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    const message =
+      data?.message ??
+      data?.detail ??
+      `Request failed (${res.status}) for ${endpoint}`;
+    throw new DriverActionsApiError(message, res.status, endpoint);
+  }
+
+  return data as T;
+}
+
+// ── POST /api/admin/employees/drivers/{driver_id}/approve/ ──────────────────
+export async function approveDriver(
+  driverId: number | string,
+  accessToken: string,
+): Promise<ApproveDriverResponse> {
+  const data = await driverRequest<ApproveDriverResponse>(
+    `/api/admin/employees/drivers/${driverId}/approve/`,
+    accessToken,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Driver approved [${driverId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── POST /api/admin/employees/drivers/{driver_id}/status/ ───────────────────
+export async function setDriverStatus(
+  driverId: number | string,
+  payload: { action: DriverStatusAction; reason?: string },
+  accessToken: string,
+): Promise<DriverStatusResponse> {
+  const body: Record<string, unknown> = { action: payload.action };
+  if (payload.reason && payload.reason.trim())
+    body.reason = payload.reason.trim();
+
+  const data = await driverRequest<DriverStatusResponse>(
+    `/api/admin/employees/drivers/${driverId}/status/`,
+    accessToken,
+    body,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Driver status '${payload.action}' [${driverId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── POST /api/admin/employees/drivers/{driver_id}/documents/{document_id}/review/
+export async function reviewDriverDocument(
+  driverId: number | string,
+  documentId: number | string,
+  payload: ReviewDocumentPayload,
+  accessToken: string,
+): Promise<ReviewDocumentResponse> {
+  const data = await driverRequest<ReviewDocumentResponse>(
+    `/api/admin/employees/drivers/${driverId}/documents/${documentId}/review/`,
+    accessToken,
+    {
+      status: payload.status,
+      // The report's examples always include the key, empty when approving.
+      rejection_reason: (payload.rejection_reason ?? "").trim(),
+    },
+  );
+  console.log(
+    `${LOG_TAG} ✅ Document ${documentId} ${payload.status} [driver ${driverId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+export { DriverActionsApiError };
+
+// ════════════════════════════════════════════════════════════════════════════
+// BUSINESS MANAGEMENT ACTIONS
+//
+//   PATCH /api/admin/employees/businesses/{business_id}/
+//         { business_id, onboarding_complete } → { onboarding_complete }
+//   POST  /api/admin/employees/businesses/{business_id}/status/
+//         { business_id, action, reason }
+//         actions: approve, suspend, activate, feature, unfeature, hide, unhide
+//
+// Commission (GET/POST …/commission/) is in the FINANCE section above —
+// fetchBusinessCommission / updateBusinessCommission. The businesses LIST is
+// a read → appDataApi.ts (fetchBusinessesPage).
+//
+// Both bodies repeat business_id (it's also in the path) because the
+// endpoint spec lists it as required.
+//
+// ⚠️ The status response shape is UNVERIFIED.
+// ════════════════════════════════════════════════════════════════════════════
+
+class BusinessActionsApiError extends Error {
+  status: number;
+  endpoint: string;
+  constructor(message: string, status: number, endpoint: string) {
+    super(message);
+    this.status = status;
+    this.endpoint = endpoint;
+    this.name = "BusinessActionsApiError";
+  }
+}
+
+async function businessRequest<T>(
+  method: "PATCH" | "POST",
+  endpoint: string,
+  accessToken: string,
+  body: Record<string, unknown>,
+): Promise<T> {
+  console.log(
+    `${LOG_TAG} 🌐 ${method} →`,
+    endpoint,
+    JSON.stringify(body, null, 2),
+  );
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [${method} ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new BusinessActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [${method} ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    const message =
+      data?.message ??
+      data?.detail ??
+      `Request failed (${res.status}) for ${endpoint}`;
+    throw new BusinessActionsApiError(message, res.status, endpoint);
+  }
+
+  return data as T;
+}
+
+// ── PATCH /api/admin/employees/businesses/{business_id}/ ────────────────────
+export async function setBusinessOnboarding(
+  businessId: number | string,
+  onboardingComplete: boolean,
+  accessToken: string,
+): Promise<BusinessOnboardingResponse> {
+  const data = await businessRequest<BusinessOnboardingResponse>(
+    "PATCH",
+    `/api/admin/employees/businesses/${businessId}/`,
+    accessToken,
+    {
+      business_id: Number(businessId),
+      onboarding_complete: onboardingComplete,
+    },
+  );
+  console.log(
+    `${LOG_TAG} ✅ Onboarding set to ${onboardingComplete} [business ${businessId}]:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── POST /api/admin/employees/businesses/{business_id}/status/ ──────────────
+export async function setBusinessStatus(
+  businessId: number | string,
+  payload: { action: BusinessStatusAction; reason?: string },
+  accessToken: string,
+): Promise<BusinessStatusResponse> {
+  const body: Record<string, unknown> = {
+    business_id: Number(businessId),
+    action: payload.action,
+  };
+  if (payload.reason && payload.reason.trim())
+    body.reason = payload.reason.trim();
+
+  const data = await businessRequest<BusinessStatusResponse>(
+    "POST",
+    `/api/admin/employees/businesses/${businessId}/status/`,
+    accessToken,
+    body,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Business status '${payload.action}' [business ${businessId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+export { BusinessActionsApiError };
+
+// ════════════════════════════════════════════════════════════════════════════
+// SYSTEM SETTINGS
+//
+//   PATCH /api/admin/settings/    (ADMIN, SUPERVISOR, OWNER, OPERATIONS)
+//
+// Partial update — send ONLY the fields that changed; the rest are left
+// alone server-side. (The read, GET /api/admin/settings/, is
+// fetchAdminSettings in appDataApi.ts.)
+//
+// Response: { detail, updated: { ...the fields that were changed } }.
+// ⚠️ Shape UNVERIFIED (typed from the Swagger report).
+// ════════════════════════════════════════════════════════════════════════════
+
+class SettingsActionsApiError extends Error {
+  status: number;
+  endpoint: string;
+  constructor(message: string, status: number, endpoint: string) {
+    super(message);
+    this.status = status;
+    this.endpoint = endpoint;
+    this.name = "SettingsActionsApiError";
+  }
+}
+
+export async function updateAdminSettings(
+  patch: AdminSettingsPatch,
+  accessToken: string,
+): Promise<UpdateAdminSettingsResponse> {
+  const endpoint = "/api/admin/settings/";
+
+  // Defensive: never send `undefined` keys, and never send an empty patch.
+  const body = Object.fromEntries(
+    Object.entries(patch).filter(([, v]) => v !== undefined),
+  );
+  if (Object.keys(body).length === 0) {
+    throw new SettingsActionsApiError("No changes to save.", 0, endpoint);
+  }
+
+  console.log(`${LOG_TAG} 🌐 PATCH →`, endpoint, JSON.stringify(body, null, 2));
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [PATCH ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new SettingsActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [PATCH ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    // DRF field-validation errors look like { "service_fee_percent": ["..."] }
+    // rather than { detail } — surface those readably too.
+    const fieldErrors =
+      data && typeof data === "object" && !data.message && !data.detail
+        ? Object.entries(data)
+            .map(
+              ([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" ") : String(v)}`,
+            )
+            .join("\n")
+        : "";
+    const message =
+      data?.message ??
+      data?.detail ??
+      (fieldErrors || `Request failed (${res.status}) for ${endpoint}`);
+    throw new SettingsActionsApiError(message, res.status, endpoint);
+  }
+
+  console.log(
+    `${LOG_TAG} ✅ Settings updated — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data as UpdateAdminSettingsResponse;
+}
+
+export { SettingsActionsApiError };
+
+// ════════════════════════════════════════════════════════════════════════════
+// PUSH NOTIFICATIONS
+//
+//   POST /api/admin/notifications/send/
+//
+// One endpoint for bulk (audience / audiences) and individual (user_id /
+// user_ids) sends. The body is built and validated by buildSendBody() in
+// utils/notifications.ts — this function just posts it.
+//
+// ⚠️ There's NO idempotency key, so a double-submit sends twice. The send
+// screen asks for confirmation first and disables the button while the
+// request is in flight.
+// ⚠️ Response shape not documented — returned as-is and logged.
+// ════════════════════════════════════════════════════════════════════════════
+
+class NotificationsActionsApiError extends Error {
+  status: number;
+  endpoint: string;
+  constructor(message: string, status: number, endpoint: string) {
+    super(message);
+    this.status = status;
+    this.endpoint = endpoint;
+    this.name = "NotificationsActionsApiError";
+  }
+}
+
+export async function sendNotification(
+  body: SendNotificationBody,
+  accessToken: string,
+): Promise<SendNotificationResponse> {
+  const endpoint = "/api/admin/notifications/send/";
+  console.log(`${LOG_TAG} 🌐 POST →`, endpoint, JSON.stringify(body, null, 2));
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [POST ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new NotificationsActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [POST ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    // DRF field-validation errors are { "title": ["..."] }, not { detail } —
+    // render those readably too.
+    const fieldErrors =
+      data && typeof data === "object" && !data.message && !data.detail
+        ? Object.entries(data)
+            .map(
+              ([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" ") : String(v)}`,
+            )
+            .join("\n")
+        : "";
+    const message =
+      data?.message ??
+      data?.detail ??
+      (fieldErrors || `Request failed (${res.status}) for ${endpoint}`);
+    throw new NotificationsActionsApiError(message, res.status, endpoint);
+  }
+
+  console.log(
+    `${LOG_TAG} ✅ Notification sent — response shape UNDOCUMENTED:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data as SendNotificationResponse;
+}
+
+// ── POST /api/admin/notifications/register-device/ ──────────────────────────
+// Registers this device's FCM token so the backend can push to it.
+// Body: { token, platform }. Response shape not documented — logged as-is.
+export type DevicePlatform = "android" | "ios";
+
+export async function registerDevice(
+  payload: { token: string; platform: DevicePlatform },
+  accessToken: string,
+): Promise<void> {
+  const endpoint = "/api/admin/notifications/register-device/";
+  // Token is truncated in the log on purpose.
+  console.log(
+    `${LOG_TAG} 🌐 POST →`,
+    endpoint,
+    JSON.stringify({ ...payload, token: `${payload.token.slice(0, 12)}…` }),
+  );
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [POST ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new NotificationsActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [POST ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    const message =
+      data?.message ??
+      data?.detail ??
+      `Request failed (${res.status}) for ${endpoint}`;
+    throw new NotificationsActionsApiError(message, res.status, endpoint);
+  }
+
+  console.log(`${LOG_TAG} ✅ Device registered for push notifications`);
+}
+
+// ── POST /api/admin/notifications/unregister-device/ ────────────────────────
+// Stops pushes to this device for the signed-in admin. Body: { token, platform }.
+export async function unregisterDevice(
+  payload: { token: string; platform: DevicePlatform },
+  accessToken: string,
+): Promise<void> {
+  const endpoint = "/api/admin/notifications/unregister-device/";
+  console.log(
+    `${LOG_TAG} 🌐 POST →`,
+    endpoint,
+    JSON.stringify({ ...payload, token: `${payload.token.slice(0, 12)}…` }),
+  );
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [POST ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new NotificationsActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [POST ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    const message =
+      data?.message ??
+      data?.detail ??
+      `Request failed (${res.status}) for ${endpoint}`;
+    throw new NotificationsActionsApiError(message, res.status, endpoint);
+  }
+
+  console.log(`${LOG_TAG} ✅ Device unregistered from push notifications`);
+}
+
+export { NotificationsActionsApiError };
+

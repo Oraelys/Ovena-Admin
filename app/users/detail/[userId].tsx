@@ -7,8 +7,26 @@
  * hold more than one simultaneously. Each section carries its own action
  * buttons directly beneath it, scoped to that role.
  *
- * All actions are console.log stubs — no admin-action endpoints (approve,
- * suspend, refund, etc.) exist yet.
+ * ── Account actions (REAL, wired) ──
+ * Reset password and Change Status act on the user ACCOUNT, not on a role
+ * profile, so they live once in the identity card at the top and work for
+ * every user regardless of roles:
+ *   - Reset password → POST  /api/admin/users/{id}/reset-password/
+ *   - Change Status  → PATCH /api/admin/users/{id}/status/
+ *     (popup: an "Account active" switch, then the reason)
+ * The reason is shown under the status pills via <StatusReasonNote> — see
+ * utils/userStatusNotes.ts for where it comes from and its limits.
+ * (The per-role "Reset Password" / account-status stubs that used to sit
+ * inside the customer / driver / staff sections were duplicates of these
+ * and have been removed. The driver / business profile buttons are
+ * DIFFERENT — profile-level actions with their own endpoints — and remain
+ * stubs.)
+ *
+ * After a status change the screen patches its local copy (no full reload,
+ * no spinner flash) and records the change in utils/userStatusOverrides so
+ * the Users tab list reflects it immediately.
+ *
+ * All other actions are console.log stubs — their endpoints aren't wired yet.
  */
 
 import React, { useEffect, useState, useCallback } from 'react';
@@ -17,12 +35,15 @@ import { useLocalSearchParams, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
 import ScreenWrapper from '@/components/ScreenWrapper';
+import { StatusReasonNote } from '@/components/users/StatusReasonNote';
+import { ResetPasswordModal, UserStatusModal } from '@/components/users/UserActionModals';
 import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { Spacing, Radius, FontFamily } from '@/constants/theme';
 import { fetchUserDetail, UserDetailApiError } from '@/services/userDetailApi';
 import { UserDetailResponse } from '@/types/userDetail';
 import { normalizeRole, ROLE_LABEL, NormalizedRole } from '@/utils/roles';
+import { setUserActiveOverride } from '@/utils/userStatusOverrides';
 
 export default function UserDetailScreen() {
   const { userId } = useLocalSearchParams<{ userId: string }>();
@@ -32,6 +53,8 @@ export default function UserDetailScreen() {
   const [detail, setDetail] = useState<UserDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [resetVisible, setResetVisible] = useState(false);
+  const [statusVisible, setStatusVisible] = useState(false);
 
   const load = useCallback(async () => {
     if (!userId || !tokens?.accessToken) return;
@@ -39,6 +62,10 @@ export default function UserDetailScreen() {
     setError(null);
     try {
       const result = await fetchUserDetail(userId, tokens.accessToken);
+      // Diagnostic: if the backend ever returns the status reason on this
+      // response, a key for it will show up here — tell me its name and
+      // <StatusReasonNote> can read it directly instead of the device copy.
+      console.log('👤 [UserDetail] 🔎 user keys:', Object.keys(result.user));
       setDetail(result);
     } catch (err) {
       const message = err instanceof UserDetailApiError ? err.message : 'Failed to load user';
@@ -53,8 +80,14 @@ export default function UserDetailScreen() {
   }, [load]);
 
   const runAction = (action: string, context: string) => {
-    // ⚠️ UNVERIFIED — no admin-action endpoints exist yet for any role.
+    // ⚠️ UNVERIFIED — no admin-action endpoints wired yet for these.
     console.log(`👤 [UserDetail] ${action}`, { userId, context });
+  };
+
+  const handleStatusChanged = (isActive: boolean) => {
+    if (!detail) return;
+    setDetail({ ...detail, user: { ...detail.user, is_active: isActive } });
+    setUserActiveOverride(detail.user.id, isActive);
   };
 
   if (loading) {
@@ -88,16 +121,15 @@ export default function UserDetailScreen() {
 
   const { user, profiles } = detail;
   const normalizedRoles = user.roles.map((r) => normalizeRole(r) as NormalizedRole);
+  const userLabel = user.email ?? user.phone_number ?? `User #${user.id}`;
 
   return (
     <ScreenWrapper>
-      <Stack.Screen options={{ title: user.email ?? user.phone_number ?? `User #${user.id}` }} />
+      <Stack.Screen options={{ title: userLabel }} />
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Identity header */}
+        {/* Identity header + account actions */}
         <View style={[styles.card, { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle }]}>
-          <Text style={[styles.name, { color: colors.onSurface }]}>
-            {user.email ?? user.phone_number ?? `User #${user.id}`}
-          </Text>
+          <Text style={[styles.name, { color: colors.onSurface }]}>{userLabel}</Text>
           <Text style={[styles.subtle, { color: colors.onSurfaceVariant }]}>
             {user.phone_number ?? 'No phone on file'} · ID {user.id}
           </Text>
@@ -115,6 +147,23 @@ export default function UserDetailScreen() {
               </View>
             ))}
           </View>
+
+          <StatusReasonNote userId={user.id} isActive={user.is_active} />
+
+          <ActionRow colors={colors}>
+            <ActionButton
+              label="Reset Password"
+              icon="key-outline"
+              colors={colors}
+              onPress={() => setResetVisible(true)}
+            />
+            <ActionButton
+              label="Change Status"
+              icon="toggle-outline"
+              colors={colors}
+              onPress={() => setStatusVisible(true)}
+            />
+          </ActionRow>
         </View>
 
         {/* Customer section */}
@@ -132,11 +181,9 @@ export default function UserDetailScreen() {
               <InfoRow label="Age" value={String(detail.customer_profile.age)} colors={colors} />
             )}
             <ActionRow colors={colors}>
-              <ActionButton label="Suspend Account" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => runAction('suspend_customer', 'customer')} />
               <ActionButton label="Refund" icon="cash-outline" colors={colors} onPress={() => runAction('refund', 'customer')} />
               <ActionButton label="Credit Wallet" icon="wallet-outline" accent="lava" colors={colors} onPress={() => runAction('credit_wallet', 'customer')} />
               <ActionButton label="Issue Coupon" icon="pricetag-outline" accent="lava" colors={colors} onPress={() => runAction('issue_coupon', 'customer')} />
-              <ActionButton label="Reset Password" icon="key-outline" colors={colors} onPress={() => runAction('reset_password', 'customer')} />
             </ActionRow>
           </ProfileSection>
         )}
@@ -173,7 +220,6 @@ export default function UserDetailScreen() {
               <ActionButton label="Approve" icon="checkmark-circle-outline" colors={colors} onPress={() => runAction('approve', 'driver')} />
               <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => runAction('suspend', 'driver')} />
               <ActionButton label="Block" icon="close-circle-outline" accent="error" colors={colors} onPress={() => runAction('block', 'driver')} />
-              <ActionButton label="Reset Password" icon="key-outline" colors={colors} onPress={() => runAction('reset_password', 'driver')} />
               <ActionButton label="Verify Documents" icon="document-text-outline" colors={colors} onPress={() => runAction('verify_documents', 'driver')} />
               <ActionButton label="Assign Delivery" icon="navigate-outline" accent="lava" colors={colors} onPress={() => runAction('assign_delivery', 'driver')} />
             </ActionRow>
@@ -208,13 +254,12 @@ export default function UserDetailScreen() {
             <InfoRow label="Device" value={detail.business_staff.device_name} colors={colors} />
             <InfoRow label="Device active" value={detail.business_staff.is_active ? 'Yes' : 'No'} colors={colors} />
             <InfoRow label="Revoked" value={detail.business_staff.revoked ? 'Yes' : 'No'} colors={colors} />
-            {/* ⚠️ These three actions aren't in the original admin spec (only
+            {/* ⚠️ These actions aren't in the original admin spec (only
                 whole-restaurant actions were spec'd) — inferred as reasonable
                 staff-level controls. Confirm before treating as final. */}
             <ActionRow colors={colors}>
               <ActionButton label="Revoke Device" icon="phone-portrait-outline" accent="error" colors={colors} onPress={() => runAction('revoke_device', 'business_staff')} />
               <ActionButton label="Deactivate Staff" icon="person-remove-outline" accent="error" colors={colors} onPress={() => runAction('deactivate_staff', 'business_staff')} />
-              <ActionButton label="Reset Password" icon="key-outline" colors={colors} onPress={() => runAction('reset_password', 'business_staff')} />
             </ActionRow>
           </ProfileSection>
         )}
@@ -231,6 +276,21 @@ export default function UserDetailScreen() {
           </ProfileSection>
         )}
       </ScrollView>
+
+      <ResetPasswordModal
+        visible={resetVisible}
+        userId={user.id}
+        userLabel={userLabel}
+        onClose={() => setResetVisible(false)}
+      />
+      <UserStatusModal
+        visible={statusVisible}
+        userId={user.id}
+        userLabel={userLabel}
+        isActive={user.is_active}
+        onClose={() => setStatusVisible(false)}
+        onChanged={handleStatusChanged}
+      />
     </ScreenWrapper>
   );
 }
@@ -275,9 +335,13 @@ function ActionButton({
   icon: keyof typeof Ionicons.glyphMap;
   onPress: () => void;
   colors: ReturnType<typeof useTheme>['colors'];
-  accent?: 'error' | 'lava';
+  accent?: 'error' | 'lava' | 'success';
 }) {
-  const fg = accent === 'error' ? colors.error : accent === 'lava' ? colors.primaryContainer : colors.onSurface;
+  const fg =
+    accent === 'error' ? colors.error :
+    accent === 'lava' ? colors.primaryContainer :
+    accent === 'success' ? colors.success :
+    colors.onSurface;
   return (
     <Pressable
       onPress={onPress}

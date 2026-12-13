@@ -21,6 +21,15 @@ const LOG_RAW_MESSAGES = false;
 //    the ones actually wired for use — see the note above assignDriver()
 //    below before calling the WS versions from a screen.
 //
+// ── Token handling (5-minute access tokens) ─────────────────────────────
+// The `token` option is now only a SESSION MARKER (null = signed out). The
+// socket does NOT reconnect when the token rotates — it stays up, and every
+// (re)connect asks tokenManager for a currently-valid access token, because
+// the token passed in may be long expired by the time a reconnect happens.
+// This assumes the server checks the token at connect time only; if it
+// instead drops sockets when the token expires, the normal reconnect logic
+// below brings it straight back with a fresh one.
+//
 // ⚠️ UNCONFIRMED: the ping/pong heartbeat below is carried over from
 // useDriverWebSocket.ts (same backend, same team convention) but the admin
 // WS doc doesn't document a heartbeat message type for this channel. Left
@@ -30,6 +39,8 @@ const LOG_RAW_MESSAGES = false;
 // reconnects happen on a timer regardless of network state.
 
 import { useCallback, useEffect, useRef } from "react";
+
+import { getFreshAccessToken } from "@/services/tokenManager";
 
 const WS_BASE = "wss://ovena-backend-production.up.railway.app";
 const HEARTBEAT_INTERVAL = 25_000;
@@ -144,26 +155,6 @@ interface UseAdminOrdersWebSocketOptions {
   onDriverNotification?: (data: any) => void;
   onAdminNotification?: (data: AdminNotification) => void;
   onStatus?: (status: WsConnectionStatus) => void;
-}
-
-// ── Token validation (mirrors useDriverWebSocket's splash-screen check) ────
-function isTokenValid(token: string): boolean {
-  try {
-    const parts = token.split(".");
-    if (parts.length !== 3) return false;
-    const payload = JSON.parse(
-      decodeURIComponent(
-        atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"))
-          .split("")
-          .map((c) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
-          .join(""),
-      ),
-    );
-    if (!payload.exp) return false;
-    return payload.exp * 1000 > Date.now();
-  } catch {
-    return false;
-  }
 }
 
 export function useAdminOrdersWebSocket({
@@ -295,111 +286,133 @@ export function useAdminOrdersWebSocket({
     }
   }, []);
 
-  const connect = useCallback(
-    (url: string) => {
-      if (retryTimerRef.current) {
-        clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
+  // Bumped on every connect()/disconnect(); a connect() that was still
+  // waiting for a token checks it so it can't open a socket nobody wants.
+  const genRef = useRef(0);
+
+  const connect = useCallback(async () => {
+    const gen = ++genRef.current;
+
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    stopHeartbeat();
+
+    // Replace any existing socket. Detaching it first means its late
+    // onclose is ignored (handlers below only act for the CURRENT socket).
+    const previous = socketRef.current;
+    socketRef.current = null;
+    if (previous && previous.readyState < WebSocket.CLOSING) {
+      previous.close(1000, "reconnecting");
+    }
+
+    intentionalRef.current = false;
+    setStatus("connecting");
+
+    // Always connect with a live token — see "Token handling" above.
+    const token = await getFreshAccessToken();
+    if (gen !== genRef.current) return; // disconnected / superseded while waiting
+    if (!token) {
+      setStatus("disconnected");
+      return;
+    }
+
+    const url = `${WS_BASE}/ws/admin/orders/?token=${encodeURIComponent(token)}`;
+    const ws = new WebSocket(url);
+    socketRef.current = ws;
+
+    ws.onopen = () => {
+      if (socketRef.current !== ws) return;
+      retryCountRef.current = 0;
+      setStatus("connected");
+      startHeartbeat();
+      console.log("[AdminOrdersWS] Connected");
+    };
+
+    ws.onmessage = (e) => {
+      if (socketRef.current !== ws) return;
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(e.data);
+      } catch {
+        console.warn("[AdminOrdersWS] Non-JSON message:", e.data);
+        return;
       }
-
-      if (
-        socketRef.current &&
-        socketRef.current.readyState < WebSocket.CLOSING
-      ) {
-        intentionalRef.current = true;
-        socketRef.current.close(1000, "reconnecting");
-      }
-
-      intentionalRef.current = false;
-      setStatus("connecting");
-
-      const ws = new WebSocket(url);
-      socketRef.current = ws;
-
-      ws.onopen = () => {
-        retryCountRef.current = 0;
-        setStatus("connected");
-        startHeartbeat();
-        console.log(`[AdminOrdersWS] Connected: ${url}`);
-      };
-
-      ws.onmessage = (e) => {
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(e.data);
-        } catch {
-          console.warn("[AdminOrdersWS] Non-JSON message:", e.data);
-          return;
-        }
-        if (LOG_RAW_MESSAGES) {
-          console.log(
-            "[AdminOrdersWS] 📦 Message:",
-            JSON.stringify(parsed, null, 2),
-          );
-        }
-        handleMessage(parsed);
-      };
-
-      ws.onerror = () => {
-        setStatus("error");
-      };
-
-      ws.onclose = (e) => {
-        stopHeartbeat();
+      if (LOG_RAW_MESSAGES) {
         console.log(
-          `[AdminOrdersWS] Closed — code ${e.code} reason: ${e.reason || "none"}`,
+          "[AdminOrdersWS] 📦 Message:",
+          JSON.stringify(parsed, null, 2),
         );
+      }
+      handleMessage(parsed);
+    };
 
-        if (intentionalRef.current) {
-          retryCountRef.current = 0;
-          setStatus("disconnected");
-          return;
-        }
+    ws.onerror = () => {
+      if (socketRef.current !== ws) return;
+      setStatus("error");
+    };
 
-        if (retryCountRef.current >= MAX_RETRIES) {
-          setStatus("error");
-          console.warn(`[AdminOrdersWS] max retries (${MAX_RETRIES}) reached`);
-          return;
-        }
+    ws.onclose = (e) => {
+      if (socketRef.current !== ws) return; // replaced or intentionally torn down
+      stopHeartbeat();
+      console.log(
+        `[AdminOrdersWS] Closed — code ${e.code} reason: ${e.reason || "none"}`,
+      );
 
-        const delay = Math.min(
-          RECONNECT_BASE * Math.pow(2, retryCountRef.current),
-          RECONNECT_MAX,
-        );
-        const jitter = delay * RECONNECT_JITTER * (Math.random() * 2 - 1);
-        const wait = Math.round(delay + jitter);
-        retryCountRef.current++;
-        setStatus("reconnecting");
-        retryTimerRef.current = setTimeout(() => connect(url), wait);
-      };
-    },
-    [handleMessage, setStatus, startHeartbeat, stopHeartbeat],
-  );
+      if (intentionalRef.current) {
+        retryCountRef.current = 0;
+        setStatus("disconnected");
+        return;
+      }
+
+      if (retryCountRef.current >= MAX_RETRIES) {
+        setStatus("error");
+        console.warn(`[AdminOrdersWS] max retries (${MAX_RETRIES}) reached`);
+        return;
+      }
+
+      const delay = Math.min(
+        RECONNECT_BASE * Math.pow(2, retryCountRef.current),
+        RECONNECT_MAX,
+      );
+      const jitter = delay * RECONNECT_JITTER * (Math.random() * 2 - 1);
+      const wait = Math.round(delay + jitter);
+      retryCountRef.current++;
+      setStatus("reconnecting");
+      retryTimerRef.current = setTimeout(() => connect(), wait);
+    };
+  }, [handleMessage, setStatus, startHeartbeat, stopHeartbeat]);
 
   const disconnect = useCallback(() => {
+    genRef.current++; // cancel any connect() still waiting for a token
     stopHeartbeat();
     if (retryTimerRef.current) {
       clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
     }
     retryCountRef.current = 0;
-    if (socketRef.current && socketRef.current.readyState < WebSocket.CLOSING) {
+    const ws = socketRef.current;
+    socketRef.current = null; // so its onclose is ignored
+    if (ws && ws.readyState < WebSocket.CLOSING) {
       intentionalRef.current = true;
-      socketRef.current.close(1000, "user disconnect");
+      ws.close(1000, "user disconnect");
     }
     setStatus("disconnected");
   }, [stopHeartbeat, setStatus]);
 
+  // Connect when a session exists, disconnect when it ends. Keyed on a
+  // boolean — NOT the token string — so token rotation never reconnects.
+  const hasSession = !!token;
   useEffect(() => {
-    if (!token || !isTokenValid(token)) {
+    if (!hasSession) {
       disconnect();
       return;
     }
-    const url = `${WS_BASE}/ws/admin/orders/?token=${encodeURIComponent(token)}`;
-    connect(url);
+    connect();
     return () => disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [hasSession]);
 
   // ── Outgoing message senders ──────────────────────────────────────────────
 

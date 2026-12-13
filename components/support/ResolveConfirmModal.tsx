@@ -1,36 +1,27 @@
-/**
- * components/support/ResolveConfirmModal.tsx
- *
- * Bottom-sheet confirmation that appears when the admin swipes a thread right.
- * "Closing this chat confirms problem solved"
- * Two buttons: Confirm (lava) | Cancel (ghost)
- *
- * Uses the same spring slide-in pattern as profile modals.
- */
-
-import React, { useEffect, useRef } from 'react';
+import { FontFamily, Radius, Spacing } from "@/constants/theme";
+import { useTheme } from "@/context/ThemeContext";
+import { useSheetAnimation } from "@/hooks/useSheetAnimation";
+import { Ionicons } from "@expo/vector-icons";
 import {
+  ActivityIndicator,
+  Animated,
   Modal,
-  View,
+  Platform,
+  Pressable,
+  StyleSheet,
   Text,
   TouchableOpacity,
-  TouchableWithoutFeedback,
-  Animated,
-  Platform,
-  StyleSheet,
-  Dimensions,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { useTheme } from '@/context/ThemeContext';
-import { Spacing, Radius, FontFamily } from '@/constants/theme';
-
-const SCREEN_HEIGHT = Dimensions.get('window').height;
+  View,
+} from "react-native";
 
 interface ResolveConfirmModalProps {
-  visible:    boolean;
+  visible: boolean;
   threadName: string;
-  onConfirm:  () => void;
-  onCancel:   () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  variant?: "close" | "reopen";
+  loading?: boolean;
+  error?: string | null;
 }
 
 export function ResolveConfirmModal({
@@ -38,78 +29,123 @@ export function ResolveConfirmModal({
   threadName,
   onConfirm,
   onCancel,
+  variant = "close",
+  loading = false,
+  error = null,
 }: ResolveConfirmModalProps) {
   const { colors, isDark } = useTheme();
-  const translateY = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
-  const backdropOp = useRef(new Animated.Value(0)).current;
+  const { mounted, translateY, backdropOp } = useSheetAnimation(visible);
+  const isReopen = variant === "reopen";
+  const cardBg = isDark ? "#1b1b1e" : colors.surfaceContainerLow;
 
-  useEffect(() => {
-    if (visible) {
-      Animated.parallel([
-        Animated.spring(translateY, { toValue: 0, useNativeDriver: true, speed: 20, bounciness: 4 }),
-        Animated.timing(backdropOp, { toValue: 1, duration: 200, useNativeDriver: true }),
-      ]).start();
-    } else {
-      Animated.parallel([
-        Animated.timing(translateY, { toValue: SCREEN_HEIGHT, duration: 240, useNativeDriver: true }),
-        Animated.timing(backdropOp, { toValue: 0, duration: 200, useNativeDriver: true }),
-      ]).start();
-    }
-  }, [visible]);
-
-  const cardBg = isDark ? '#1b1b1e' : colors.surfaceContainerLow;
+  // Tapping outside / Android back closes it — except mid-request.
+  const dismiss = () => {
+    if (!loading) onCancel();
+  };
 
   return (
-    <Modal transparent visible={visible} animationType="none" onRequestClose={onCancel}>
-      <TouchableWithoutFeedback onPress={onCancel}>
-        <Animated.View style={[styles.backdrop, { opacity: backdropOp }]} />
-      </TouchableWithoutFeedback>
+    <Modal
+      transparent
+      visible={mounted}
+      animationType="none"
+      onRequestClose={dismiss}
+    >
+      {/* visual dim layer (never touchable) + separate touch layer */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.backdrop, { opacity: backdropOp }]}
+      />
+      <Pressable style={StyleSheet.absoluteFill} onPress={dismiss} />
 
       <Animated.View
+        pointerEvents={visible ? "auto" : "none"}
         style={[
           styles.sheet,
           {
             backgroundColor: cardBg,
-            borderColor: isDark ? 'rgba(255,255,255,0.08)' : colors.border,
+            borderColor: isDark ? "rgba(255,255,255,0.08)" : colors.border,
             transform: [{ translateY }],
           },
         ]}
       >
-        {/* Handle */}
-        <View style={[styles.handle, { backgroundColor: colors.outlineVariant }]} />
+        <View
+          style={[styles.handle, { backgroundColor: colors.outlineVariant }]}
+        />
 
-        {/* Icon */}
-        <View style={[styles.iconCircle, { backgroundColor: `${colors.primaryContainer}20` }]}>
-          <Ionicons name="checkmark-circle" size={36} color={colors.primaryContainer} />
+        <View
+          style={[
+            styles.iconCircle,
+            { backgroundColor: `${colors.primaryContainer}20` },
+          ]}
+        >
+          <Ionicons
+            name={isReopen ? "refresh-circle" : "checkmark-circle"}
+            size={36}
+            color={colors.primaryContainer}
+          />
         </View>
 
-        {/* Copy */}
         <Text style={[styles.title, { color: colors.onSurface }]}>
-          Close Chat with {threadName}?
+          {isReopen
+            ? `Reopen ticket from ${threadName}?`
+            : `Close Chat with ${threadName}?`}
         </Text>
         <Text style={[styles.subtitle, { color: colors.onSurfaceVariant }]}>
-          Closing this chat confirms problem solved. This action cannot be undone.
+          {isReopen
+            ? "The ticket goes back to open and the conversation can continue."
+            : "Closing this chat confirms problem solved. You can reopen it later if needed."}
         </Text>
 
-        {/* Actions */}
+        {!!error && (
+          <Text style={[styles.errorText, { color: colors.error }]}>
+            {error}
+          </Text>
+        )}
+
         <View style={styles.actions}>
           <TouchableOpacity
-            style={[styles.cancelBtn, { borderColor: colors.border }]}
+            style={[
+              styles.cancelBtn,
+              { borderColor: colors.border, opacity: loading ? 0.5 : 1 },
+            ]}
             onPress={onCancel}
+            disabled={loading}
             activeOpacity={0.7}
           >
-            <Text style={[styles.cancelText, { color: colors.onSurfaceVariant }]}>
-              Keep Open
+            <Text
+              style={[styles.cancelText, { color: colors.onSurfaceVariant }]}
+            >
+              {isReopen ? "Cancel" : "Keep Open"}
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.confirmBtn, { backgroundColor: colors.primaryContainer }]}
+            style={[
+              styles.confirmBtn,
+              {
+                backgroundColor: colors.primaryContainer,
+                opacity: loading ? 0.7 : 1,
+              },
+            ]}
             onPress={onConfirm}
+            disabled={loading}
             activeOpacity={0.85}
           >
-            <Ionicons name="checkmark" size={18} color={colors.onPrimaryContainer} />
-            <Text style={[styles.confirmText, { color: colors.onPrimaryContainer }]}>
-              Confirm Resolved
+            {loading ? (
+              <ActivityIndicator
+                size="small"
+                color={colors.onPrimaryContainer}
+              />
+            ) : (
+              <Ionicons
+                name={isReopen ? "refresh" : "checkmark"}
+                size={18}
+                color={colors.onPrimaryContainer}
+              />
+            )}
+            <Text
+              style={[styles.confirmText, { color: colors.onPrimaryContainer }]}
+            >
+              {isReopen ? "Confirm Reopen" : "Confirm Resolved"}
             </Text>
           </TouchableOpacity>
         </View>
@@ -121,81 +157,78 @@ export function ResolveConfirmModal({
 const styles = StyleSheet.create({
   backdrop: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0,0,0,0.60)',
+    backgroundColor: "rgba(0,0,0,0.60)",
   },
   sheet: {
-    position:             'absolute',
-    bottom:               0,
-    left:                 0,
-    right:                0,
-    borderTopLeftRadius:  28,
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    borderWidth:          1,
-    borderBottomWidth:    0,
-    padding:              Spacing.lg,
-    paddingBottom:        Platform.OS === 'ios' ? 40 : Spacing.xl,
-    gap:                  Spacing.md,
-    alignItems:           'center',
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    padding: Spacing.lg,
+    paddingBottom: Platform.OS === "ios" ? 40 : Spacing.xl,
+    gap: Spacing.md,
+    alignItems: "center",
   },
-  handle: {
-    width:        40,
-    height:       4,
-    borderRadius: 2,
-    marginBottom: Spacing.xs,
-  },
+  handle: { width: 40, height: 4, borderRadius: 2, marginBottom: Spacing.xs },
   iconCircle: {
-    width:          72,
-    height:         72,
-    borderRadius:   36,
-    justifyContent: 'center',
-    alignItems:     'center',
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    justifyContent: "center",
+    alignItems: "center",
     marginVertical: Spacing.sm,
   },
   title: {
-    fontFamily:    FontFamily.heading,
-    fontSize:      20,
-    fontWeight:    '600',
+    fontFamily: FontFamily.heading,
+    fontSize: 20,
+    fontWeight: "600",
     letterSpacing: -0.2,
-    textAlign:     'center',
+    textAlign: "center",
   },
   subtitle: {
-    fontFamily:  FontFamily.body,
-    fontSize:    14,
-    lineHeight:  22,
-    textAlign:   'center',
+    fontFamily: FontFamily.body,
+    fontSize: 14,
+    lineHeight: 22,
+    textAlign: "center",
+    paddingHorizontal: Spacing.md,
+  },
+  errorText: {
+    fontFamily: FontFamily.body,
+    fontSize: 13,
+    textAlign: "center",
     paddingHorizontal: Spacing.md,
   },
   actions: {
-    flexDirection: 'row',
-    gap:           Spacing.sm,
-    width:         '100%',
-    marginTop:     Spacing.xs,
+    flexDirection: "row",
+    gap: Spacing.sm,
+    width: "100%",
+    marginTop: Spacing.xs,
   },
   cancelBtn: {
-    flex:           1,
-    height:         52,
-    borderRadius:   Radius.full,
-    borderWidth:    1,
-    justifyContent: 'center',
-    alignItems:     'center',
+    flex: 1,
+    height: 52,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    justifyContent: "center",
+    alignItems: "center",
   },
-  cancelText: {
-    fontFamily:  FontFamily.body,
-    fontSize:    15,
-    fontWeight:  '500',
-  },
+  cancelText: { fontFamily: FontFamily.body, fontSize: 15, fontWeight: "500" },
   confirmBtn: {
-    flex:           1,
-    height:         52,
-    borderRadius:   Radius.full,
-    flexDirection:  'row',
-    justifyContent: 'center',
-    alignItems:     'center',
-    gap:            6,
+    flex: 1,
+    height: 52,
+    borderRadius: Radius.full,
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 6,
   },
   confirmText: {
-    fontFamily:  FontFamily.heading,
-    fontSize:    15,
-    fontWeight:  '700',
+    fontFamily: FontFamily.heading,
+    fontSize: 15,
+    fontWeight: "700",
   },
 });

@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Admin_app",
+    "name": "Admin app",
     "slug": "Admin_app",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -40,6 +40,16 @@
         }
       ],
       "@react-native-firebase/app",
+      [
+        "@react-native-firebase/messaging",
+        [
+          "expo-notifications",
+          {
+            "icon": "./assets/images/notification.svg",
+            "color": "#4CAF50"
+          }
+        ]
+      ],
       "@react-native-firebase/auth"
     ],
     "experiments": {

@@ -1,226 +1,421 @@
 /**
  * app/(tabs)/settings.tsx
  *
- * System Settings tab. Single-screen form, no drill-down needed. Sections:
- *   Fees & Commission — service fee, delivery fee, restaurant commission, referral %
- *   Order Rules       — minimum order, delivery radius
- *   Operating Hours    — per-day open/close, with "copy to all days" shortcut
- *   System Modes       — holiday mode, maintenance mode
+ * System Settings tab — wired to the real endpoints:
+ *   GET   /api/admin/settings/   (via hooks/useAdminSettings)
+ *   PATCH /api/admin/settings/   (updateAdminSettings, partial: only what changed)
  *
- * Save is a console.log stub — no settings endpoint exists yet. Local
- * state only; changes are lost on screen unmount until a real endpoint
- * is wired (flagged inline).
+ * Sections:
+ *   Fees & Commission — service fee %, delivery base fee ₦, restaurant
+ *                       commission %, referral reward ₦
+ *   Order Rules       — minimum order ₦, delivery radius km
+ *   System Mode       — maintenance mode
+ *
+ * What changed from the mock version, and why:
+ *   - Service fee is a PERCENTAGE only and delivery fee a ₦ amount only —
+ *     the API has no fixed/percent type for either, so the % / ₦ toggle is gone.
+ *   - "Referral %" is now "Referral reward" in ₦ — that's what the API holds.
+ *   - Holiday mode removed: excluded from the API "per project specification".
+ *   - Operating Hours removed: there's no endpoint for it, and controls that
+ *     don't save are worse than none.
+ *   - Maintenance mode is just the switch; the API has no message field.
+ *
+ * How editing works (logic in utils/settingsForm.ts): server values and the
+ * admin's unsaved EDITS are kept apart, so a refresh (pull-to-refresh, or the
+ * silent one when the tab regains focus) updates every field they haven't
+ * touched without wiping what they've typed. Changed fields get a lava
+ * outline; a bar appears at the bottom with Discard / Save. Saving validates,
+ * then shows a confirm dialog listing each change (with an extra warning for
+ * maintenance mode) before sending only the changed fields.
+ *
+ * ⚠️ Response shapes are UNVERIFIED (typed from the Swagger report). After a
+ * save the page merges the `updated` echo and re-fetches to show server truth.
+ * Role gating (PATCH: ADMIN, SUPERVISOR, OWNER, OPERATIONS) is enforced by
+ * the server — a 403 appears in the save bar.
  */
 
-import React, { useState } from 'react';
-import { ScrollView, View, Text, TextInput, Pressable, Switch, StyleSheet } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from "@expo/vector-icons";
+import React, { useCallback, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import ScreenWrapper from '@/components/ScreenWrapper';
-import { useTheme } from '@/context/ThemeContext';
-import { Spacing, Radius, FontFamily } from '@/constants/theme';
-import { getMockSettings } from '@/data/mockSettings';
-import { SystemSettings, FeeType, DayHours } from '@/types/settings';
+import ScreenWrapper from "@/components/ScreenWrapper";
+import { FontFamily, Radius, Spacing } from "@/constants/theme";
+import { useAuth } from "@/context/AuthContext";
+import { useTheme } from "@/context/ThemeContext";
+import { useAdminSettings } from "@/hooks/useAdminSettings";
+import {
+  SettingsActionsApiError,
+  updateAdminSettings,
+} from "@/services/actionsApi";
+import {
+  buildPatch,
+  countChanges,
+  describeChanges,
+  Edits,
+  FieldConfig,
+  FIELDS,
+  isEdited,
+  isMaintenanceEdited,
+  NumericKey,
+  sanitizeNumberInput,
+  serverText,
+} from "@/utils/settingsForm";
+
+type Colors = ReturnType<typeof useTheme>["colors"];
 
 export default function SettingsScreen() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const { tokens } = useAuth();
 
-  const [settings, setSettings] = useState<SystemSettings>(getMockSettings);
+  const {
+    settings,
+    loading,
+    refreshing,
+    error,
+    retry,
+    refreshManual,
+    refreshSilent,
+    applyUpdated,
+  } = useAdminSettings();
+
+  const [edits, setEdits] = useState<Edits>({});
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<Record<NumericKey, string>>
+  >({});
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
 
-  const update = <K extends keyof SystemSettings>(key: K, value: SystemSettings[K]) => {
-    setSettings((prev) => ({ ...prev, [key]: value }));
+  const changeCount = settings ? countChanges(settings, edits) : 0;
+  const dirty = changeCount > 0;
+
+  const setNumeric = (key: NumericKey, text: string) => {
+    setEdits((prev) => ({ ...prev, [key]: sanitizeNumberInput(text) }));
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const { [key]: _removed, ...rest } = prev;
+      return rest;
+    });
+    setSaveError(null);
   };
 
-  const handleSave = () => {
-    // ⚠️ UNVERIFIED — no settings endpoint exists yet. Wire a real
-    // PUT/PATCH call here once one is confirmed; this only logs for now.
-    console.log('⚙️ [Settings] save', settings);
-    setSaving(true);
-    setTimeout(() => {
-      setSaving(false);
-      setSavedFlash(true);
-      setTimeout(() => setSavedFlash(false), 2000);
-    }, 400);
+  const setMaintenance = (value: boolean) => {
+    setEdits((prev) => ({ ...prev, maintenance_mode: value }));
+    setSaveError(null);
   };
+
+  const discard = () => {
+    setEdits({});
+    setFieldErrors({});
+    setSaveError(null);
+  };
+
+  const runSave = useCallback(
+    async (patch: ReturnType<typeof buildPatch>["patch"]) => {
+      if (!tokens?.accessToken) return;
+      setSaving(true);
+      setSaveError(null);
+      try {
+        const res = await updateAdminSettings(patch, tokens.accessToken);
+        applyUpdated(res.updated); // correct immediately…
+        setEdits({});
+        setFieldErrors({});
+        await refreshSilent(); // …then confirm against the server
+        setSavedFlash(true);
+        setTimeout(() => setSavedFlash(false), 2500);
+      } catch (err) {
+        setSaveError(
+          err instanceof SettingsActionsApiError
+            ? err.message
+            : "Could not save the settings. Nothing was changed.",
+        );
+      } finally {
+        setSaving(false);
+      }
+    },
+    [tokens?.accessToken, applyUpdated, refreshSilent],
+  );
+
+  const handleSave = () => {
+    if (!settings || saving) return;
+    const { patch, errors } = buildPatch(settings, edits);
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      setSaveError("Fix the highlighted fields before saving.");
+      return;
+    }
+    if (Object.keys(patch).length === 0) return;
+
+    const lines = describeChanges(settings, patch);
+    const maintenanceOn = patch.maintenance_mode === true;
+    const message =
+      lines.join("\n") +
+      (maintenanceOn
+        ? "\n\n⚠️ Maintenance mode takes the platform offline for customers, riders and restaurants."
+        : "");
+
+    Alert.alert("Save these changes?", message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: maintenanceOn ? "Save and go offline" : "Save",
+        style: maintenanceOn ? "destructive" : "default",
+        onPress: () => runSave(patch),
+      },
+    ]);
+  };
+
+  const fieldProps = (cfg: FieldConfig) => {
+    const edited = settings ? isEdited(settings, cfg, edits) : false;
+    return {
+      cfg,
+      value: edits[cfg.key] ?? (settings ? serverText(settings, cfg.key) : ""),
+      changed: edited,
+      error: fieldErrors[cfg.key] ?? null,
+      onChange: (t: string) => setNumeric(cfg.key, t),
+      colors,
+    };
+  };
+
+  const maintenanceValue =
+    edits.maintenance_mode ?? settings?.maintenance_mode ?? false;
 
   return (
     <ScreenWrapper noPadding>
       <View
         style={[
           styles.topBar,
-          { paddingTop: insets.top, backgroundColor: colors.surfaceContainerLowest, borderBottomColor: colors.border },
+          {
+            paddingTop: insets.top,
+            backgroundColor: colors.surfaceContainerLowest,
+            borderColor: colors.border,
+          },
         ]}
       >
-        <Text style={[styles.topBarTitle, { color: colors.primaryContainer }]}>Settings</Text>
+        <Text style={[styles.topBarTitle, { color: colors.primaryContainer }]}>
+          Settings
+        </Text>
       </View>
 
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + Spacing.xl }]}
+        style={styles.flex}
+        contentContainerStyle={[styles.content, { paddingBottom: Spacing.xl }]}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refreshManual} />
+        }
       >
-        {/* ── Fees & Commission ── */}
-        <SectionCard title="Fees & Commission" colors={colors}>
-          <FeeRow
-            label="Service Fee"
-            fee={settings.serviceFee}
-            onChange={(fee) => update('serviceFee', fee)}
-            colors={colors}
+        {loading && !settings ? (
+          <ActivityIndicator
+            color={colors.primaryContainer}
+            style={{ paddingVertical: Spacing.xl }}
           />
-          <FeeRow
-            label="Delivery Fee"
-            fee={settings.deliveryFee}
-            onChange={(fee) => update('deliveryFee', fee)}
-            colors={colors}
-          />
-          <NumberField
-            label="Restaurant Commission"
-            value={settings.restaurantCommissionPercent}
-            suffix="%"
-            onChange={(v) => update('restaurantCommissionPercent', v)}
-            colors={colors}
-          />
-          <NumberField
-            label="Referral %"
-            value={settings.referralPercent}
-            suffix="%"
-            onChange={(v) => update('referralPercent', v)}
-            colors={colors}
-          />
-        </SectionCard>
-
-        {/* ── Order Rules ── */}
-        <SectionCard title="Order Rules" colors={colors}>
-          <NumberField
-            label="Minimum Order"
-            value={settings.minimumOrder}
-            prefix="₦"
-            onChange={(v) => update('minimumOrder', v)}
-            colors={colors}
-          />
-          <NumberField
-            label="Delivery Radius"
-            value={settings.deliveryRadiusKm}
-            suffix="km"
-            onChange={(v) => update('deliveryRadiusKm', v)}
-            colors={colors}
-          />
-        </SectionCard>
-
-        {/* ── Operating Hours ── */}
-        <SectionCard title="Operating Hours" colors={colors}>
-          <Pressable
-            onPress={() => {
-              const first = settings.operatingHours[0];
-              update(
-                'operatingHours',
-                settings.operatingHours.map((d) => ({ ...d, isOpen: first.isOpen, openTime: first.openTime, closeTime: first.closeTime }))
-              );
-            }}
-            style={[styles.copyAllBtn, { borderColor: colors.borderSubtle }]}
+        ) : !settings ? (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surfaceContainer,
+                borderColor: colors.borderSubtle,
+              },
+            ]}
           >
-            <Ionicons name="copy-outline" size={14} color={colors.primaryContainer} />
-            <Text style={[styles.copyAllText, { color: colors.primaryContainer }]}>
-              Copy Monday's hours to all days
+            <Text style={[styles.errorTitle, { color: colors.onSurface }]}>
+              Couldn't load settings
             </Text>
-          </Pressable>
+            <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>
+              {error ?? "Unknown error."}
+            </Text>
+            <Pressable
+              onPress={retry}
+              style={[styles.retryBtn, { borderColor: colors.borderSubtle }]}
+            >
+              <Text style={[styles.retryText, { color: colors.onSurface }]}>
+                Try again
+              </Text>
+            </Pressable>
+          </View>
+        ) : (
+          <>
+            {/* ── Fees & Commission ── */}
+            <SectionCard title="Fees & Commission" colors={colors}>
+              {FIELDS.filter((f) => f.section === "fees").map((cfg) => (
+                <NumberField key={cfg.key} {...fieldProps(cfg)} />
+              ))}
+            </SectionCard>
 
-          {settings.operatingHours.map((day, idx) => (
-            <DayHoursRow
-              key={day.day}
-              day={day}
-              onChange={(updated) => {
-                const next = [...settings.operatingHours];
-                next[idx] = updated;
-                update('operatingHours', next);
-              }}
-              colors={colors}
-            />
-          ))}
-        </SectionCard>
+            {/* ── Order Rules ── */}
+            <SectionCard title="Order Rules" colors={colors}>
+              {FIELDS.filter((f) => f.section === "rules").map((cfg) => (
+                <NumberField key={cfg.key} {...fieldProps(cfg)} />
+              ))}
+            </SectionCard>
 
-        {/* ── System Modes ── */}
-        <SectionCard title="System Modes" colors={colors}>
-          <ToggleRow
-            label="Holiday Mode"
-            description="Shows a holiday banner to customers; orders remain enabled unless paired with Maintenance Mode."
-            value={settings.holidayMode.enabled}
-            onChange={(enabled) => update('holidayMode', { ...settings.holidayMode, enabled })}
-            colors={colors}
-          />
-          {settings.holidayMode.enabled && (
-            <View style={styles.subFields}>
-              <TextField
-                label="Holiday Message"
-                value={settings.holidayMode.message}
-                onChange={(message) => update('holidayMode', { ...settings.holidayMode, message })}
-                colors={colors}
-                multiline
-              />
-              <View style={styles.dateRow}>
-                <DateField
-                  label="Start Date"
-                  value={settings.holidayMode.startDate}
-                  onChange={(startDate) => update('holidayMode', { ...settings.holidayMode, startDate })}
-                  colors={colors}
-                />
-                <DateField
-                  label="End Date"
-                  value={settings.holidayMode.endDate}
-                  onChange={(endDate) => update('holidayMode', { ...settings.holidayMode, endDate })}
-                  colors={colors}
+            {/* ── System Mode ── */}
+            <SectionCard title="System Mode" colors={colors}>
+              <View
+                style={[
+                  styles.toggleRow,
+                  isMaintenanceEdited(settings, edits) && {
+                    borderColor: colors.primaryContainer,
+                    borderWidth: 1,
+                    borderRadius: Radius.md,
+                    padding: Spacing.sm,
+                  },
+                ]}
+              >
+                <View style={styles.toggleText}>
+                  <Text style={[styles.toggleLabel, { color: colors.error }]}>
+                    Maintenance Mode
+                  </Text>
+                  <Text
+                    style={[styles.helper, { color: colors.onSurfaceVariant }]}
+                  >
+                    Takes the entire platform offline for customers, riders, and
+                    restaurants. Use with caution.
+                  </Text>
+                </View>
+                <Switch
+                  value={maintenanceValue}
+                  onValueChange={setMaintenance}
+                  disabled={saving}
+                  trackColor={{
+                    false: colors.surfaceContainerHigh,
+                    true: colors.error,
+                  }}
+                  thumbColor={colors.surface}
                 />
               </View>
-            </View>
-          )}
-
-          <View style={[styles.divider, { backgroundColor: colors.divider }]} />
-
-          <ToggleRow
-            label="Maintenance Mode"
-            description="Takes the entire platform offline for customers, riders, and restaurants. Use with caution."
-            value={settings.maintenanceMode.enabled}
-            onChange={(enabled) => update('maintenanceMode', { ...settings.maintenanceMode, enabled })}
-            colors={colors}
-            accent="error"
-          />
-          {settings.maintenanceMode.enabled && (
-            <View style={styles.subFields}>
-              <TextField
-                label="Maintenance Message"
-                value={settings.maintenanceMode.message}
-                onChange={(message) => update('maintenanceMode', { ...settings.maintenanceMode, message })}
-                colors={colors}
-                multiline
-              />
-              <View style={[styles.warningBanner, { backgroundColor: colors.errorContainer }]}>
-                <Ionicons name="warning-outline" size={16} color={colors.onErrorContainer} />
-                <Text style={[styles.warningText, { color: colors.onErrorContainer }]}>
-                  Enabling this will block all order activity platform-wide once wired to a real endpoint.
-                </Text>
-              </View>
-            </View>
-          )}
-        </SectionCard>
-
-        <Pressable
-          onPress={handleSave}
-          disabled={saving}
-          style={[styles.saveBtn, { backgroundColor: colors.primaryContainer, opacity: saving ? 0.6 : 1 }]}
-        >
-          <Ionicons
-            name={savedFlash ? 'checkmark' : 'save-outline'}
-            size={16}
-            color={colors.onPrimaryContainer}
-          />
-          <Text style={[styles.saveBtnText, { color: colors.onPrimaryContainer }]}>
-            {saving ? 'Saving...' : savedFlash ? 'Saved' : 'Save Changes'}
-          </Text>
-        </Pressable>
+              {maintenanceValue && (
+                <View
+                  style={[
+                    styles.warningBanner,
+                    { backgroundColor: colors.errorContainer },
+                  ]}
+                >
+                  <Ionicons
+                    name="warning-outline"
+                    size={16}
+                    color={colors.onErrorContainer}
+                  />
+                  <Text
+                    style={[
+                      styles.warningText,
+                      { color: colors.onErrorContainer },
+                    ]}
+                  >
+                    {settings.maintenance_mode
+                      ? "Maintenance mode is ON — the platform is currently offline."
+                      : "Saving this will block all order activity platform-wide."}
+                  </Text>
+                </View>
+              )}
+            </SectionCard>
+          </>
+        )}
       </ScrollView>
+
+      {/* ── unsaved-changes bar ── */}
+      {settings && (dirty || savedFlash || !!saveError) && (
+        <View
+          style={[
+            styles.saveBar,
+            {
+              backgroundColor: colors.surfaceContainerLowest,
+              borderTopColor: colors.borderSubtle,
+            },
+          ]}
+        >
+          {!!saveError && (
+            <Text style={[styles.saveError, { color: colors.error }]}>
+              {saveError}
+            </Text>
+          )}
+          <View style={styles.saveBarRow}>
+            <View style={{ flex: 1 }}>
+              {savedFlash && !dirty ? (
+                <Text style={[styles.savedText, { color: colors.success }]}>
+                  Settings saved
+                </Text>
+              ) : (
+                <Text style={[styles.changeCount, { color: colors.onSurface }]}>
+                  {changeCount} unsaved{" "}
+                  {changeCount === 1 ? "change" : "changes"}
+                </Text>
+              )}
+            </View>
+            {dirty && (
+              <>
+                <Pressable
+                  onPress={discard}
+                  disabled={saving}
+                  style={[
+                    styles.discardBtn,
+                    {
+                      borderColor: colors.borderSubtle,
+                      opacity: saving ? 0.5 : 1,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[styles.discardText, { color: colors.onSurface }]}
+                  >
+                    Discard
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleSave}
+                  disabled={saving}
+                  style={[
+                    styles.saveBtn,
+                    {
+                      backgroundColor: colors.primaryContainer,
+                      opacity: saving ? 0.7 : 1,
+                    },
+                  ]}
+                >
+                  {saving ? (
+                    <ActivityIndicator
+                      size="small"
+                      color={colors.onPrimaryContainer}
+                    />
+                  ) : (
+                    <>
+                      <Ionicons
+                        name="save-outline"
+                        size={16}
+                        color={colors.onPrimaryContainer}
+                      />
+                      <Text
+                        style={[
+                          styles.saveBtnText,
+                          { color: colors.onPrimaryContainer },
+                        ]}
+                      >
+                        Save
+                      </Text>
+                    </>
+                  )}
+                </Pressable>
+              </>
+            )}
+          </View>
+        </View>
+      )}
     </ScreenWrapper>
   );
 }
@@ -228,298 +423,219 @@ export default function SettingsScreen() {
 // ── Building blocks ─────────────────────────────────────────────────────
 
 function SectionCard({
-  title, colors, children,
+  title,
+  colors,
+  children,
 }: {
   title: string;
-  colors: ReturnType<typeof useTheme>['colors'];
+  colors: Colors;
   children: React.ReactNode;
 }) {
   return (
-    <View style={[styles.card, { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle }]}>
-      <Text style={[styles.sectionTitle, { color: colors.primaryContainer }]}>{title}</Text>
+    <View
+      style={[
+        styles.card,
+        {
+          backgroundColor: colors.surfaceContainer,
+          borderColor: colors.borderSubtle,
+        },
+      ]}
+    >
+      <Text style={[styles.sectionTitle, { color: colors.primaryContainer }]}>
+        {title}
+      </Text>
       <View style={styles.sectionBody}>{children}</View>
     </View>
   );
 }
 
-function FeeRow({
-  label, fee, onChange, colors,
-}: {
-  label: string;
-  fee: { type: FeeType; value: number };
-  onChange: (fee: { type: FeeType; value: number }) => void;
-  colors: ReturnType<typeof useTheme>['colors'];
-}) {
-  return (
-    <View style={styles.fieldGroup}>
-      <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>{label}</Text>
-      <View style={styles.feeRowInputs}>
-        <View style={styles.feeTypeToggle}>
-          {(['percent', 'fixed'] as FeeType[]).map((t) => {
-            const active = fee.type === t;
-            return (
-              <Pressable
-                key={t}
-                onPress={() => onChange({ ...fee, type: t })}
-                style={[
-                  styles.feeTypeChip,
-                  { borderColor: colors.borderSubtle },
-                  active && { backgroundColor: colors.primaryContainer, borderColor: colors.primaryContainer },
-                ]}
-              >
-                <Text style={[styles.feeTypeText, { color: active ? colors.onPrimaryContainer : colors.onSurfaceVariant }]}>
-                  {t === 'percent' ? '%' : '₦'}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        <TextInput
-          style={[styles.numInput, { color: colors.onSurface, backgroundColor: colors.surfaceContainerHigh, borderColor: colors.borderSubtle }]}
-          keyboardType="numeric"
-          value={String(fee.value)}
-          onChangeText={(v) => onChange({ ...fee, value: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
-        />
-      </View>
-    </View>
-  );
-}
-
 function NumberField({
-  label, value, onChange, colors, prefix, suffix,
+  cfg,
+  value,
+  changed,
+  error,
+  onChange,
+  colors,
 }: {
-  label: string;
-  value: number;
-  onChange: (v: number) => void;
-  colors: ReturnType<typeof useTheme>['colors'];
-  prefix?: string;
-  suffix?: string;
+  cfg: FieldConfig;
+  value: string;
+  changed: boolean;
+  error: string | null;
+  onChange: (text: string) => void;
+  colors: Colors;
 }) {
+  const borderColor = error
+    ? colors.error
+    : changed
+      ? colors.primaryContainer
+      : colors.borderSubtle;
   return (
     <View style={styles.fieldGroup}>
-      <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>{label}</Text>
-      <View style={[styles.affixInputWrap, { backgroundColor: colors.surfaceContainerHigh, borderColor: colors.borderSubtle }]}>
-        {prefix && <Text style={[styles.affixText, { color: colors.onSurfaceVariant }]}>{prefix}</Text>}
+      <View style={styles.fieldLabelRow}>
+        <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>
+          {cfg.label}
+        </Text>
+        {changed && !error && (
+          <View
+            style={[
+              styles.changedDot,
+              { backgroundColor: colors.primaryContainer },
+            ]}
+          />
+        )}
+      </View>
+      <View
+        style={[
+          styles.affixInputWrap,
+          { backgroundColor: colors.surfaceContainerHigh, borderColor },
+        ]}
+      >
+        {!!cfg.prefix && (
+          <Text style={[styles.affixText, { color: colors.onSurfaceVariant }]}>
+            {cfg.prefix}
+          </Text>
+        )}
         <TextInput
           style={[styles.affixInput, { color: colors.onSurface }]}
-          keyboardType="numeric"
-          value={String(value)}
-          onChangeText={(v) => onChange(Number(v.replace(/[^0-9.]/g, '')) || 0)}
+          keyboardType="decimal-pad"
+          value={value}
+          onChangeText={onChange}
+          selectTextOnFocus
         />
-        {suffix && <Text style={[styles.affixText, { color: colors.onSurfaceVariant }]}>{suffix}</Text>}
+        {!!cfg.suffix && (
+          <Text style={[styles.affixText, { color: colors.onSurfaceVariant }]}>
+            {cfg.suffix}
+          </Text>
+        )}
       </View>
-    </View>
-  );
-}
-
-function TextField({
-  label, value, onChange, colors, multiline,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  colors: ReturnType<typeof useTheme>['colors'];
-  multiline?: boolean;
-}) {
-  return (
-    <View style={styles.fieldGroup}>
-      <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>{label}</Text>
-      <TextInput
-        style={[
-          styles.textInput,
-          multiline && styles.textArea,
-          { color: colors.onSurface, backgroundColor: colors.surfaceContainerHigh, borderColor: colors.borderSubtle },
-        ]}
-        value={value}
-        onChangeText={onChange}
-        multiline={multiline}
-        numberOfLines={multiline ? 3 : 1}
-      />
-    </View>
-  );
-}
-
-function DateField({
-  label, value, onChange, colors,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  colors: ReturnType<typeof useTheme>['colors'];
-}) {
-  return (
-    <View style={[styles.fieldGroup, { flex: 1 }]}>
-      <Text style={[styles.fieldLabel, { color: colors.onSurfaceVariant }]}>{label}</Text>
-      <TextInput
-        style={[styles.textInput, { color: colors.onSurface, backgroundColor: colors.surfaceContainerHigh, borderColor: colors.borderSubtle }]}
-        placeholder="YYYY-MM-DD"
-        placeholderTextColor={colors.onSurfaceVariant + '80'}
-        value={value}
-        onChangeText={onChange}
-      />
-    </View>
-  );
-}
-
-function ToggleRow({
-  label, description, value, onChange, colors, accent,
-}: {
-  label: string;
-  description: string;
-  value: boolean;
-  onChange: (v: boolean) => void;
-  colors: ReturnType<typeof useTheme>['colors'];
-  accent?: 'error';
-}) {
-  return (
-    <View style={styles.toggleRow}>
-      <View style={styles.toggleText}>
-        <Text style={[styles.toggleLabel, { color: accent === 'error' ? colors.error : colors.onSurface }]}>
-          {label}
+      {error ? (
+        <Text style={[styles.helper, { color: colors.error }]}>{error}</Text>
+      ) : cfg.hint ? (
+        <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>
+          {cfg.hint}
         </Text>
-        <Text style={[styles.toggleDescription, { color: colors.onSurfaceVariant }]}>{description}</Text>
-      </View>
-      <Switch
-        value={value}
-        onValueChange={onChange}
-        trackColor={{ false: colors.surfaceContainerHigh, true: accent === 'error' ? colors.error : colors.primaryContainer }}
-        thumbColor={colors.surface}
-      />
+      ) : null}
     </View>
-  );
-}
-
-function DayHoursRow({
-  day, onChange, colors,
-}: {
-  day: DayHours;
-  onChange: (d: DayHours) => void;
-  colors: ReturnType<typeof useTheme>['colors'];
-}) {
-  return (
-    <View style={[styles.dayRow, { borderColor: colors.borderSubtle }]}>
-      <View style={styles.dayRowHeader}>
-        <Text style={[styles.dayLabel, { color: colors.onSurface }]}>{day.day}</Text>
-        <Switch
-          value={day.isOpen}
-          onValueChange={(isOpen) => onChange({ ...day, isOpen })}
-          trackColor={{ false: colors.surfaceContainerHigh, true: colors.primaryContainer }}
-          thumbColor={colors.surface}
-        />
-      </View>
-      {day.isOpen && (
-        <View style={styles.dayTimeRow}>
-          <TimeInput value={day.openTime} onChange={(openTime) => onChange({ ...day, openTime })} colors={colors} />
-          <Text style={[styles.dayTimeSeparator, { color: colors.onSurfaceVariant }]}>to</Text>
-          <TimeInput value={day.closeTime} onChange={(closeTime) => onChange({ ...day, closeTime })} colors={colors} />
-        </View>
-      )}
-      {!day.isOpen && (
-        <Text style={[styles.closedLabel, { color: colors.onSurfaceVariant }]}>Closed</Text>
-      )}
-    </View>
-  );
-}
-
-function TimeInput({
-  value, onChange, colors,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  colors: ReturnType<typeof useTheme>['colors'];
-}) {
-  return (
-    <TextInput
-      style={[styles.timeInput, { color: colors.onSurface, backgroundColor: colors.surfaceContainerHigh, borderColor: colors.borderSubtle }]}
-      placeholder="HH:MM"
-      placeholderTextColor={colors.onSurfaceVariant + '80'}
-      value={value}
-      onChangeText={onChange}
-      maxLength={5}
-    />
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   topBar: {
-    minHeight: 64, justifyContent: 'flex-end', paddingHorizontal: Spacing.gutter,
-    paddingBottom: Spacing.sm, borderBottomWidth: 1,
+    minHeight: 64,
+    justifyContent: "flex-end",
+    paddingHorizontal: Spacing.gutter,
+    paddingBottom: Spacing.sm,
+    borderBottomWidth: 1,
   },
-  topBarTitle: { fontFamily: FontFamily.heading, fontSize: 24, fontWeight: '700', letterSpacing: -0.4 },
+  topBarTitle: {
+    fontFamily: FontFamily.heading,
+    fontSize: 24,
+    fontWeight: "700",
+    letterSpacing: -0.4,
+  },
   content: { padding: Spacing.gutter, gap: Spacing.md },
 
-  card: { borderRadius: Radius.lg, borderWidth: 1, padding: Spacing.md, gap: Spacing.sm },
+  card: {
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    padding: Spacing.md,
+    gap: Spacing.sm,
+  },
   sectionTitle: {
-    fontFamily: FontFamily.body, fontSize: 12, fontWeight: '700',
-    textTransform: 'uppercase', letterSpacing: 0.5,
+    fontFamily: FontFamily.body,
+    fontSize: 12,
+    fontWeight: "700",
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
   },
   sectionBody: { gap: Spacing.md },
 
   fieldGroup: { gap: 6 },
-  fieldLabel: { fontFamily: FontFamily.body, fontSize: 12, fontWeight: '600' },
-
-  feeRowInputs: { flexDirection: 'row', gap: Spacing.sm },
-  feeTypeToggle: { flexDirection: 'row', gap: 4 },
-  feeTypeChip: {
-    width: 40, height: 40, borderRadius: Radius.md, borderWidth: 1,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  feeTypeText: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: '700' },
-  numInput: {
-    flex: 1, fontFamily: FontFamily.body, fontSize: 14,
-    borderWidth: 1, borderRadius: Radius.md, paddingHorizontal: Spacing.sm, height: 40,
-  },
+  fieldLabelRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  fieldLabel: { fontFamily: FontFamily.body, fontSize: 12, fontWeight: "600" },
+  changedDot: { width: 6, height: 6, borderRadius: 3 },
+  helper: { fontFamily: FontFamily.body, fontSize: 11, lineHeight: 15 },
 
   affixInputWrap: {
-    flexDirection: 'row', alignItems: 'center', gap: 6,
-    borderWidth: 1, borderRadius: Radius.md, paddingHorizontal: Spacing.sm, height: 40,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: Radius.md,
+    paddingHorizontal: Spacing.sm,
+    height: 42,
   },
-  affixText: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: '600' },
-  affixInput: { flex: 1, fontFamily: FontFamily.body, fontSize: 14, height: '100%' },
-
-  textInput: {
-    fontFamily: FontFamily.body, fontSize: 14,
-    borderWidth: 1, borderRadius: Radius.md, paddingHorizontal: Spacing.sm, paddingVertical: Spacing.sm,
+  affixText: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: "600" },
+  affixInput: {
+    flex: 1,
+    fontFamily: FontFamily.body,
+    fontSize: 15,
+    height: "100%",
   },
-  textArea: { minHeight: 70, textAlignVertical: 'top' },
 
-  dateRow: { flexDirection: 'row', gap: Spacing.sm },
-
-  copyAllBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 6,
-    alignSelf: 'flex-start', borderWidth: 1, borderRadius: Radius.full,
-    paddingHorizontal: Spacing.sm, paddingVertical: 6,
+  toggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: Spacing.sm,
   },
-  copyAllText: { fontFamily: FontFamily.body, fontSize: 11, fontWeight: '700' },
-
-  dayRow: { borderWidth: 1, borderRadius: Radius.md, padding: Spacing.sm, gap: 8 },
-  dayRowHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  dayLabel: { fontFamily: FontFamily.heading, fontSize: 13, fontWeight: '700' },
-  dayTimeRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
-  dayTimeSeparator: { fontFamily: FontFamily.body, fontSize: 12 },
-  timeInput: {
-    flex: 1, fontFamily: FontFamily.mono, fontSize: 13, textAlign: 'center',
-    borderWidth: 1, borderRadius: Radius.sm, paddingVertical: 8,
-  },
-  closedLabel: { fontFamily: FontFamily.body, fontSize: 12, fontStyle: 'italic' },
-
-  toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
   toggleText: { flex: 1, gap: 2 },
-  toggleLabel: { fontFamily: FontFamily.body, fontSize: 14, fontWeight: '700' },
-  toggleDescription: { fontFamily: FontFamily.body, fontSize: 11, lineHeight: 15 },
-
-  subFields: { gap: Spacing.sm, marginTop: 4 },
+  toggleLabel: { fontFamily: FontFamily.body, fontSize: 14, fontWeight: "700" },
   warningBanner: {
-    flexDirection: 'row', alignItems: 'flex-start', gap: 8,
-    borderRadius: Radius.md, padding: Spacing.sm,
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    borderRadius: Radius.md,
+    padding: Spacing.sm,
   },
-  warningText: { flex: 1, fontFamily: FontFamily.body, fontSize: 11, lineHeight: 15 },
+  warningText: {
+    flex: 1,
+    fontFamily: FontFamily.body,
+    fontSize: 11,
+    lineHeight: 15,
+  },
 
-  divider: { height: 1, marginVertical: 4 },
+  errorTitle: {
+    fontFamily: FontFamily.heading,
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  retryBtn: {
+    alignSelf: "flex-start",
+    borderWidth: 1,
+    borderRadius: Radius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+  },
+  retryText: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: "600" },
 
+  saveBar: {
+    borderTopWidth: 1,
+    paddingHorizontal: Spacing.gutter,
+    paddingVertical: Spacing.sm,
+    gap: 6,
+  },
+  saveError: { fontFamily: FontFamily.body, fontSize: 12, lineHeight: 16 },
+  saveBarRow: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
+  changeCount: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: "700" },
+  savedText: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: "700" },
+  discardBtn: {
+    borderWidth: 1,
+    borderRadius: Radius.full,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 8,
+  },
+  discardText: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: "600" },
   saveBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-    borderRadius: Radius.full, paddingVertical: Spacing.md, marginTop: Spacing.sm,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    borderRadius: Radius.full,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 9,
+    minWidth: 84,
   },
-  saveBtnText: { fontFamily: FontFamily.body, fontSize: 14, fontWeight: '700' },
+  saveBtnText: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: "700" },
 });

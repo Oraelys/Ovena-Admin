@@ -25,6 +25,8 @@
  * below until verified live.
  */
 
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { AdminSettings } from "../types/adminSettings";
 import {
   AdminAppUser,
   AllAppData,
@@ -39,6 +41,11 @@ import {
   SupportTicket,
   Withdrawal,
 } from "../types/appData";
+import { ManagedBusiness } from "../types/businessManagement";
+import { AdminDashboardStats } from "../types/dashboardStats";
+import { DriverDocument, ManagedDriver } from "../types/driverManagement";
+import { FinanceDashboard } from "../types/finance";
+import { normalizeRole } from "../utils/roles";
 
 const BASE_URL = "https://ovena-backend-production.up.railway.app";
 const LOG_TAG = "[appDataApi]";
@@ -105,6 +112,8 @@ async function getJSON<T>(endpoint: string, accessToken: string): Promise<T> {
   // PaginatedResponse<Business|AdminAppUser|SupportTicket|Withdrawal|Driver|Feature|Plan|ReferralPayout>.
   return data as T;
 }
+
+
 
 export async function fetchAllAppData(
   accessToken: string,
@@ -218,6 +227,259 @@ export async function fetchAllAppData(
   };
 }
 
-export { AppDataApiError };
-export type { AllAppData };
+// ── GET /api/admin/dashboard/stats/ (ENHANCED) ──────────────────────────────
+//
+// Same endpoint the bootstrap already calls, but typed with the enhanced
+// shape (adds `realtime` + `today`) and fetched on its own so the home
+// screen can re-poll it for live rider / revenue numbers without
+// re-running all 10 bootstrap requests.
+//
+// ⚠️ UNVERIFIED SHAPE — log kept ACTIVE. It also warns when the two new
+// sections are missing, which would mean production is still on the old
+// backend.
+export async function fetchDashboardStats(
+  accessToken: string,
+): Promise<AdminDashboardStats> {
+  const endpoint = "/api/admin/dashboard/stats/";
+  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+  const data = await getJSON<AdminDashboardStats>(endpoint, accessToken);
+  // console.log(
+  //   `${LOG_TAG} 📊 dashboard stats (enhanced) — ⚠️ UNVERIFIED SHAPE, log kept active:`,
+  //   JSON.stringify(data, null, 2),
+  // );
+  if (!data.realtime || !data.today) {
+    console.warn(
+      `${LOG_TAG} ⚠️ dashboard stats missing new section(s) — realtime: ${!!data.realtime}, today: ${!!data.today}. Backend may not have the enhanced version deployed.`,
+    );
+  }
+  return data;
+}
 
+// ── GET /api/admin/finance/dashboard/ ───────────────────────────────────────
+//
+// Deliberately NOT added to the Promise.all in fetchAllAppData(): this
+// endpoint is role-gated (FINANCE, OPERATIONS, SUPERVISOR, ADMIN, OWNER,
+// MANAGER). If it were the 11th bootstrap request, an admin with another
+// role (e.g. SUPPORT) would get a 403 and Promise.all would reject the
+// ENTIRE app bootstrap. It's fetched on demand by hooks/useFinanceDashboard
+// instead, so a 403 only affects the finance screen.
+//
+// ⚠️ UNVERIFIED SHAPE — typed from the Swagger report, not a live response.
+// Log kept ACTIVE; comment it out once the real shape is confirmed.
+export async function fetchFinanceDashboard(
+  accessToken: string,
+): Promise<FinanceDashboard> {
+  const endpoint = "/api/admin/finance/dashboard/";
+  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+  const data = await getJSON<FinanceDashboard>(endpoint, accessToken);
+  console.log(
+    `${LOG_TAG} 💰 finance dashboard — ⚠️ UNVERIFIED SHAPE, log kept active:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── GET /api/admin/settings/ ─────────────────────────────────────────────────
+//
+// Platform settings (fees, order rules, maintenance mode). Open to any admin;
+// the matching PATCH (updateAdminSettings, actionsApi.ts) is role-gated.
+// Fetched on demand by hooks/useAdminSettings, not in the bootstrap.
+//
+// ⚠️ UNVERIFIED SHAPE — typed from the Swagger report; log kept ACTIVE.
+export async function fetchAdminSettings(
+  accessToken: string,
+): Promise<AdminSettings> {
+  const endpoint = "/api/admin/settings/";
+  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+  const data = await getJSON<AdminSettings>(endpoint, accessToken);
+  console.log(
+    `${LOG_TAG} ⚙️ settings — ⚠️ UNVERIFIED SHAPE, log kept active:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── GET /api/admin/employees/businesses/?limit=&offset= ─────────────────────
+//
+// One page of businesses. The captured real response had count 51 with all
+// 51 rows and next: null, so one call may return everything — but
+// hooks/useBusinesses keeps following `next` (advancing offset) until it's
+// null, so it also works if the server ever caps the page size. If the
+// endpoint ignores limit/offset it simply returns what it returns.
+// (The bootstrap above fetches this same endpoint with no params.)
+export async function fetchBusinessesPage(
+  accessToken: string,
+  { limit = 100, offset = 0 }: { limit?: number; offset?: number } = {},
+): Promise<PaginatedResponse<ManagedBusiness>> {
+  const endpoint = `/api/admin/employees/businesses/?limit=${limit}&offset=${offset}`;
+  const data = await getJSON<PaginatedResponse<ManagedBusiness>>(
+    endpoint,
+    accessToken,
+  );
+  console.log(
+    `${LOG_TAG} 🏢 businesses page (${data.count} total, ${data.results.length} on this page, offset=${offset}, next=${data.next ? "yes" : "no"})`,
+  );
+  return data;
+}
+
+// ── GET /api/admin/employees/drivers/?limit=&offset= ────────────────────────
+//
+// Paginated READ for the driver management screen. (The bootstrap above
+// only fetches the first, default-sized page of this same endpoint.) Like
+// fetchDashboardStats, it lives here because it's a read; the driver
+// WRITES (approve / status / document review) are in actionsApi.ts.
+export async function fetchDriversPage(
+  accessToken: string,
+  { limit = 20, offset = 0 }: { limit?: number; offset?: number } = {},
+): Promise<PaginatedResponse<ManagedDriver>> {
+  const endpoint = `/api/admin/employees/drivers/?limit=${limit}&offset=${offset}`;
+  const data = await getJSON<PaginatedResponse<ManagedDriver>>(
+    endpoint,
+    accessToken,
+  );
+  console.log(
+    `${LOG_TAG} 🛵 drivers page (${data.count} total, ${data.results.length} on this page, offset=${offset})`,
+  );
+  return data;
+}
+
+// ── GET /api/admin/employees/drivers/{driver_id}/documents/ ─────────────────
+//
+// ⚠️ ENDPOINT NOT CONFIRMED. The Swagger report documents how to REVIEW a
+// document (…/drivers/{id}/documents/{doc_id}/review/) but not how to LIST
+// a driver's documents. This path is the REST-convention guess implied by
+// the review route. If it 404s the review sheet says so and offers a
+// "review by document ID" fallback; once you know the real endpoint (or
+// which response already carries the documents), change DRIVER_DOCUMENTS_PATH.
+//
+// Accepts either a bare array or a paginated { results } wrapper. The raw
+// response is logged (active) so the real shape — especially the field that
+// holds the file URL — can be read straight off Metro.
+const DRIVER_DOCUMENTS_PATH = (driverId: number | string) =>
+  `/api/admin/employees/drivers/${driverId}/documents/`;
+
+export async function fetchDriverDocuments(
+  driverId: number | string,
+  accessToken: string,
+): Promise<DriverDocument[]> {
+  const endpoint = DRIVER_DOCUMENTS_PATH(driverId);
+  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+  const data = await getJSON<
+    DriverDocument[] | PaginatedResponse<DriverDocument>
+  >(endpoint, accessToken);
+  console.log(
+    `${LOG_TAG} 📄 driver ${driverId} documents — ⚠️ UNVERIFIED SHAPE, log kept active:`,
+    JSON.stringify(data, null, 2),
+  );
+  return Array.isArray(data) ? data : (data?.results ?? []);
+}
+
+// ── Admin accounts (for ticket assignment) ──────────────────────────────────
+//
+// Speed-ups vs. the first version:
+//   1. Parallel pages — page 1 reveals `count`, the rest are fetched together
+//      (was: one request after another, ~13 in a row if the server caps limit).
+//   2. Cache — in memory (10 min) + AsyncStorage, so a cold start shows the
+//      last known list instantly and refreshes behind it.
+//   3. In-flight dedupe — prefetch + sheet open share a single request.
+// ⚠️ UNVERIFIED FILTER — check the 👮 log. Best long-term fix is backend-side
+// (a dedicated admins endpoint, or ?is_staff=true) → one small request.
+
+const ADMINS_CACHE_KEY = "ovena_admin_accounts_v1";
+const ADMINS_TTL_MS = 10 * 60 * 1000;
+
+let adminsCache: { at: number; data: AdminAppUser[] } | null = null;
+let adminsInflight: Promise<AdminAppUser[]> | null = null;
+
+const isAdminUser = (u: AdminAppUser) =>
+  u.is_active &&
+  (u.is_staff || u.roles.some((r) => normalizeRole(r) === "app_admin"));
+
+async function fetchAdminAccountsFresh(
+  accessToken: string,
+): Promise<AdminAppUser[]> {
+  const LIMIT = 100;
+  const url = (offset: number) =>
+    `/api/admin/users/?limit=${LIMIT}&offset=${offset}`;
+
+  const first = await getJSON<PaginatedResponse<AdminAppUser>>(
+    url(0),
+    accessToken,
+  );
+  const rows = [...first.results];
+  const step = first.results.length;
+
+  if (first.next && step > 0) {
+    const offsets: number[] = [];
+    for (let o = step; o < first.count && offsets.length < 40; o += step) {
+      offsets.push(o);
+    }
+    const pages = await Promise.all(
+      offsets.map((o) =>
+        getJSON<PaginatedResponse<AdminAppUser>>(url(o), accessToken),
+      ),
+    );
+    pages.forEach((p) => rows.push(...p.results));
+  }
+
+  const byId = new Map<number, AdminAppUser>();
+  rows.forEach((u) => byId.set(u.id, u));
+  const admins = [...byId.values()].filter(isAdminUser);
+  console.log(
+    `${LOG_TAG} 👮 ${admins.length} admin(s) of ${byId.size} users:`,
+    admins.map((a) => a.id),
+  );
+  return admins;
+}
+
+/** Synchronous — whatever is in memory right now (possibly stale). */
+export function getCachedAdminAccounts(): AdminAppUser[] | null {
+  return adminsCache?.data ?? null;
+}
+
+/** Seeds the memory cache from disk (marked stale so a refetch still happens). */
+export async function hydrateAdminAccountsFromDisk(): Promise<
+  AdminAppUser[] | null
+> {
+  if (adminsCache) return adminsCache.data;
+  try {
+    const raw = await AsyncStorage.getItem(ADMINS_CACHE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data)) return null;
+    if (!adminsCache) adminsCache = { at: 0, data };
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/** Cached (<10 min) → instant. Otherwise one shared network fetch. */
+export function loadAdminAccounts(
+  accessToken: string,
+  { force = false }: { force?: boolean } = {},
+): Promise<AdminAppUser[]> {
+  const fresh = adminsCache && Date.now() - adminsCache.at < ADMINS_TTL_MS;
+  if (!force && fresh) return Promise.resolve(adminsCache!.data);
+  if (adminsInflight) return adminsInflight;
+
+  adminsInflight = (async () => {
+    try {
+      const data = await fetchAdminAccountsFresh(accessToken);
+      adminsCache = { at: Date.now(), data };
+      AsyncStorage.setItem(ADMINS_CACHE_KEY, JSON.stringify(data)).catch(
+        () => {},
+      );
+      return data;
+    } finally {
+      adminsInflight = null;
+    }
+  })();
+  return adminsInflight;
+}
+
+export function clearAdminAccountsCache() {
+  adminsCache = null;
+  adminsInflight = null;
+  AsyncStorage.removeItem(ADMINS_CACHE_KEY).catch(() => {});
+}

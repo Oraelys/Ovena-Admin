@@ -29,19 +29,28 @@
  * LOG_RAW_MESSAGES, in hooks/useAdminOrdersWebSocket.ts.
  */
 
-import React, {
-  createContext, useContext, useState, useCallback, useRef, ReactNode,
-} from 'react';
-import { useAuth } from './AuthContext';
 import {
-  useAdminOrdersWebSocket,
+  AdminNotification,
   DashboardSnapshot,
   FailurePoints,
   OrderEvents,
-  AdminNotification,
+  useAdminOrdersWebSocket,
   WsConnectionStatus,
-} from '@/hooks/useAdminOrdersWebSocket';
-import { AppNotification, NotificationSource, ADMIN_NOTIFICATION_LABEL } from '@/types/notifications';
+} from "@/hooks/useAdminOrdersWebSocket";
+import {
+  ADMIN_NOTIFICATION_LABEL,
+  AppNotification,
+  NotificationSource,
+} from "@/types/notifications";
+import React, {
+  createContext,
+  ReactNode,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
+import { useAuth } from "./AuthContext";
 
 const LOG_FILTERS = {
   dashboard: true,
@@ -81,9 +90,10 @@ interface AdminOrdersWebSocketContextValue {
   forceStatus: (orderId: number, status: string, reason: string) => void;
 }
 
-const AdminOrdersWebSocketContext = createContext<AdminOrdersWebSocketContextValue | null>(null);
+const AdminOrdersWebSocketContext =
+  createContext<AdminOrdersWebSocketContextValue | null>(null);
 
-const LOG_TAG = '[AdminOrdersWSContext]';
+const LOG_TAG = "[AdminOrdersWSContext]";
 
 // ── Notification builders ───────────────────────────────────────────────
 let notificationCounter = 0;
@@ -95,14 +105,14 @@ function nextId(): string {
 function buildAdminAppNotification(data: AdminNotification): AppNotification {
   const title = ADMIN_NOTIFICATION_LABEL[data.event] ?? data.event;
   const extra = Object.entries(data)
-    .filter(([k]) => k !== 'event')
+    .filter(([k]) => k !== "event")
     .map(([k, v]) => `${k}: ${v}`)
-    .join(' · ');
+    .join(" · ");
   return {
     id: nextId(),
-    source: 'admin',
+    source: "admin",
     title,
-    message: extra || 'No additional details.',
+    message: extra || "No additional details.",
     raw: data,
     timestamp: new Date().toISOString(),
     read: false,
@@ -112,13 +122,16 @@ function buildAdminAppNotification(data: AdminNotification): AppNotification {
 // ⚠️ branch_notification / driver_notification have no confirmed shape —
 // shown generically (raw JSON) until a real sample lets this be built
 // properly like buildAdminAppNotification above.
-function buildGenericAppNotification(source: NotificationSource, data: any): AppNotification {
-  const title = source === 'branch' ? 'Branch update' : 'Driver update';
+function buildGenericAppNotification(
+  source: NotificationSource,
+  data: any,
+): AppNotification {
+  const title = source === "branch" ? "Branch update" : "Driver update";
   let message: string;
   try {
-    message = typeof data === 'object' ? JSON.stringify(data) : String(data);
+    message = typeof data === "object" ? JSON.stringify(data) : String(data);
   } catch {
-    message = 'Unable to display notification content.';
+    message = "Unable to display notification content.";
   }
   return {
     id: nextId(),
@@ -131,25 +144,36 @@ function buildGenericAppNotification(source: NotificationSource, data: any): App
   };
 }
 
-export const AdminOrdersWebSocketProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+export const AdminOrdersWebSocketProvider: React.FC<{
+  children: ReactNode;
+}> = ({ children }) => {
   const { tokens } = useAuth();
 
-  const [status, setStatus]               = useState<WsConnectionStatus>('disconnected');
-  const [dashboard, setDashboard]         = useState<DashboardSnapshot | null>(null);
-  const [failurePoints, setFailurePoints] = useState<FailurePoints | null>(null);
+  const [status, setStatus] = useState<WsConnectionStatus>("disconnected");
+  const [dashboard, setDashboard] = useState<DashboardSnapshot | null>(null);
+  const [failurePoints, setFailurePoints] = useState<FailurePoints | null>(
+    null,
+  );
 
-  const [orderEvents, setOrderEvents]             = useState<OrderEvents | null>(null);
+  const [orderEvents, setOrderEvents] = useState<OrderEvents | null>(null);
   const [orderEventsLoading, setOrderEventsLoading] = useState(false);
-  const [orderEventsOrderId, setOrderEventsOrderId] = useState<number | null>(null);
+  const [orderEventsOrderId, setOrderEventsOrderId] = useState<number | null>(
+    null,
+  );
 
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [toast, setToast] = useState<AppNotification | null>(null);
   const toastQueueRef = useRef<AppNotification[]>([]);
 
-  const unreadCount = notifications.reduce((n, item) => n + (item.read ? 0 : 1), 0);
+  const unreadCount = notifications.reduce(
+    (n, item) => n + (item.read ? 0 : 1),
+    0,
+  );
 
   const pushNotification = useCallback((notification: AppNotification) => {
-    setNotifications((prev) => [notification, ...prev].slice(0, MAX_NOTIFICATIONS));
+    setNotifications((prev) =>
+      [notification, ...prev].slice(0, MAX_NOTIFICATIONS),
+    );
     setToast((current) => {
       if (current) {
         toastQueueRef.current.push(notification);
@@ -165,7 +189,9 @@ export const AdminOrdersWebSocketProvider: React.FC<{ children: ReactNode }> = (
   }, []);
 
   const markAllNotificationsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => (n.read ? n : { ...n, read: true })));
+    setNotifications((prev) =>
+      prev.map((n) => (n.read ? n : { ...n, read: true })),
+    );
   }, []);
 
   const {
@@ -185,47 +211,68 @@ export const AdminOrdersWebSocketProvider: React.FC<{ children: ReactNode }> = (
     },
     onFailurePoints: (data) => {
       if (LOG_FILTERS.failurePoints) {
-        console.log(`${LOG_TAG} 🚨 failure_points:`, JSON.stringify(data, null, 2));
+        // console.log(`${LOG_TAG} 🚨 failure_points:`, JSON.stringify(data, null, 2));
       }
       setFailurePoints(data);
     },
     onOrderEvents: (data) => {
       if (LOG_FILTERS.orderEvents) {
-        console.log(`${LOG_TAG} 🧾 order_events:`, JSON.stringify(data, null, 2));
+        console.log(
+          `${LOG_TAG} 🧾 order_events:`,
+          JSON.stringify(data, null, 2),
+        );
       }
       setOrderEvents(data);
       setOrderEventsLoading(false);
     },
     onOrderUpdate: (data) => {
       if (LOG_FILTERS.orderUpdate) {
-        console.log(`${LOG_TAG} 🔄 order.update (⚠️ UNCONFIRMED SHAPE — logging only):`, JSON.stringify(data, null, 2));
+        console.log(
+          `${LOG_TAG} 🔄 order.update (⚠️ UNCONFIRMED SHAPE — logging only):`,
+          JSON.stringify(data, null, 2),
+        );
       }
     },
     onAssignDriverResult: (data) => {
       if (LOG_FILTERS.assignDriverResult) {
-        console.log(`${LOG_TAG} 🚚 assign_driver_result:`, JSON.stringify(data, null, 2));
+        console.log(
+          `${LOG_TAG} 🚚 assign_driver_result:`,
+          JSON.stringify(data, null, 2),
+        );
       }
     },
     onForceStatusResult: (data) => {
       if (LOG_FILTERS.forceStatusResult) {
-        console.log(`${LOG_TAG} ⛔ force_status_result:`, JSON.stringify(data, null, 2));
+        console.log(
+          `${LOG_TAG} ⛔ force_status_result:`,
+          JSON.stringify(data, null, 2),
+        );
       }
     },
     onBranchNotification: (data) => {
       if (LOG_FILTERS.branchNotification) {
-        console.log(`${LOG_TAG} 🏢 branch_notification:`, JSON.stringify(data, null, 2));
+        console.log(
+          `${LOG_TAG} 🏢 branch_notification:`,
+          JSON.stringify(data, null, 2),
+        );
       }
-      pushNotification(buildGenericAppNotification('branch', data));
+      pushNotification(buildGenericAppNotification("branch", data));
     },
     onDriverNotification: (data) => {
       if (LOG_FILTERS.driverNotification) {
-        console.log(`${LOG_TAG} 🛵 driver_notification:`, JSON.stringify(data, null, 2));
+        console.log(
+          `${LOG_TAG} 🛵 driver_notification:`,
+          JSON.stringify(data, null, 2),
+        );
       }
-      pushNotification(buildGenericAppNotification('driver', data));
+      pushNotification(buildGenericAppNotification("driver", data));
     },
     onAdminNotification: (data) => {
       if (LOG_FILTERS.adminNotification) {
-        console.log(`${LOG_TAG} 📢 admin_notification [event: ${data?.event}]:`, JSON.stringify(data, null, 2));
+        console.log(
+          `${LOG_TAG} 📢 admin_notification [event: ${data?.event}]:`,
+          JSON.stringify(data, null, 2),
+        );
       }
       pushNotification(buildAdminAppNotification(data));
     },
@@ -235,7 +282,7 @@ export const AdminOrdersWebSocketProvider: React.FC<{ children: ReactNode }> = (
         console.log(`${LOG_TAG} 🔌 connection status:`, s);
       }
       setStatus(s);
-      if (s === 'connected') {
+      if (s === "connected") {
         requestFailurePoints();
       }
     },
@@ -243,12 +290,15 @@ export const AdminOrdersWebSocketProvider: React.FC<{ children: ReactNode }> = (
 
   // ⚠️ KNOWN GAP: order_events responses carry no order_id to match
   // against — see requestOrderEvents below for details.
-  const requestOrderEvents = useCallback((orderId: number) => {
-    setOrderEventsOrderId(orderId);
-    setOrderEvents(null);
-    setOrderEventsLoading(true);
-    sendRequestOrderEvents(orderId);
-  }, [sendRequestOrderEvents]);
+  const requestOrderEvents = useCallback(
+    (orderId: number) => {
+      setOrderEventsOrderId(orderId);
+      setOrderEvents(null);
+      setOrderEventsLoading(true);
+      sendRequestOrderEvents(orderId);
+    },
+    [sendRequestOrderEvents],
+  );
 
   const value: AdminOrdersWebSocketContextValue = {
     status,
@@ -279,7 +329,9 @@ export const AdminOrdersWebSocketProvider: React.FC<{ children: ReactNode }> = (
 export function useAdminOrdersWS(): AdminOrdersWebSocketContextValue {
   const ctx = useContext(AdminOrdersWebSocketContext);
   if (!ctx) {
-    throw new Error('useAdminOrdersWS() must be called inside an AdminOrdersWebSocketProvider');
+    throw new Error(
+      "useAdminOrdersWS() must be called inside an AdminOrdersWebSocketProvider",
+    );
   }
   return ctx;
 }

@@ -2,44 +2,54 @@
  * app/(tabs)/index.tsx
  *
  * Home screen. Layout order:
- *   Header (topbar + greeting) — bell icon now opens /notifications
- *   StatsScrollStrip  (built from the real WS `dashboard` snapshot — see
- *     buildStatsFromDashboard below — not mock data)
+ *   Header (topbar + greeting) — bell icon opens /notifications
+ *   TodayHero          — revenue + order completion (enhanced REST stats)
+ *   OrderPipelinePanel — live WS `dashboard` snapshot as a proportional bar
+ *   FleetPanel         — riders busy / available / offline (REST `realtime`)
+ *   AttentionPanel     — withdrawals, driver reviews, referral payouts
+ *   PlatformPanel      — users / drivers / restaurants
  *   Actions box        (Coupon Manager, Assign Spinwheel, Active Orders)
  *   LiveLogistics
  *   PanicProtocol
  *
- * Notification toasts do NOT live in this file — NotificationToast is
- * mounted once at the app root (app/_layout.tsx) so it shows on every
- * screen, positioned below the status bar via safe-area insets.
+ * Panel design + the revenue-split assumption: see
+ * components/home/DashboardPanels.tsx.
  *
- * ⚠️ STATS: the old mock array is gone — only what's confirmed in the
- * `dashboard` WS payload is shown:
- *   { active_by_status: { [status]: count, ... }, stuck_orders_count,
- *     payment_failure_count, cancelled_today_count, generated_at }
- * One dynamic card per status key PRESENT in active_by_status (a status
- * with zero active orders doesn't appear as a key), plus a total and the
- * three standalone counts. StatsScrollStrip shows skeletons until the
- * first snapshot arrives.
+ * REST stats come from hooks/useDashboardStats (GET
+ * /api/admin/dashboard/stats/ — polls every 30s while Home is focused;
+ * pull-to-refresh also re-fetches). Any section the backend doesn't return
+ * (`realtime`, `today` on an un-upgraded server) simply doesn't render.
+ *
+ * Notification toasts do NOT live in this file — NotificationToast is
+ * mounted once at the app root (app/_layout.tsx).
  */
 
 import { router } from "expo-router";
-import React from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 
 import ScreenWrapper from "@/components/ScreenWrapper";
 import { CouponWheelBanner } from "@/components/home/CouponWheelBanner";
+import {
+  AttentionPanel,
+  FleetPanel,
+  OrderPipelinePanel,
+  PlatformPanel,
+  TodayHero,
+} from "@/components/home/DashboardPanels";
 import { Header } from "@/components/home/Header";
 import { LiveLogistics, LogisticsItem } from "@/components/home/LiveLogistics";
 import { PanicProtocol } from "@/components/home/PanicProtocol";
-import {
-  StatCardData,
-  StatsScrollStrip,
-} from "@/components/home/StatsScrollStrip";
-import { Spacing } from "@/constants/theme";
+import { FontFamily, Radius, Spacing } from "@/constants/theme";
 import { useAdminOrdersWS } from "@/context/AdminOrdersWebSocketContext";
-import { DashboardSnapshot } from "@/hooks/useAdminOrdersWebSocket";
-import { ORDER_STATUS_LABEL } from "@/types/dashboard";
+import { useTheme } from "@/context/ThemeContext";
+import { useDashboardStats } from "@/hooks/useDashboardStats";
 
 const LOGISTICS: LogisticsItem[] = [
   {
@@ -69,63 +79,16 @@ const LOGISTICS: LogisticsItem[] = [
   },
 ];
 
-function buildStatsFromDashboard(dashboard: DashboardSnapshot): StatCardData[] {
-  const totalActive = Object.values(dashboard.active_by_status).reduce(
-    (sum, n) => sum + n,
-    0,
-  );
-
-  const stats: StatCardData[] = [
-    {
-      id: "total-active",
-      label: "Total Active Orders",
-      value: String(totalActive),
-      icon: "receipt-outline",
-      accent: "lava",
-    },
-  ];
-
-  Object.entries(dashboard.active_by_status).forEach(([status, count]) => {
-    stats.push({
-      id: `active-${status}`,
-      label: ORDER_STATUS_LABEL[status] ?? status,
-      value: String(count),
-      icon: "sync-outline",
-    });
-  });
-
-  stats.push({
-    id: "stuck-orders",
-    label: "Stuck Orders",
-    value: String(dashboard.stuck_orders_count),
-    icon: "alert-circle-outline",
-    accent: dashboard.stuck_orders_count > 0 ? "error" : "default",
-  });
-
-  stats.push({
-    id: "payment-failures",
-    label: "Payment Failures",
-    value: String(dashboard.payment_failure_count),
-    icon: "card-outline",
-    accent: dashboard.payment_failure_count > 0 ? "error" : "default",
-  });
-
-  stats.push({
-    id: "cancelled-today",
-    label: "Cancelled Today",
-    value: String(dashboard.cancelled_today_count),
-    icon: "close-circle-outline",
-    accent: dashboard.cancelled_today_count > 0 ? "error" : "default",
-  });
-
-  return stats;
-}
-
 export default function HomeScreen() {
+  const { colors } = useTheme();
   const { dashboard } = useAdminOrdersWS();
-
-  const statsLoading = dashboard === null;
-  const stats = dashboard ? buildStatsFromDashboard(dashboard) : [];
+  const {
+    stats,
+    loading: statsLoading,
+    refreshing,
+    error: statsError,
+    refresh,
+  } = useDashboardStats();
 
   return (
     <ScreenWrapper noPadding>
@@ -140,8 +103,44 @@ export default function HomeScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refresh} />
+        }
       >
-        <StatsScrollStrip stats={stats} loading={statsLoading} />
+        {!statsLoading && !stats && !!statsError ? (
+          <View
+            style={[
+              styles.errorRow,
+              {
+                backgroundColor: colors.surfaceContainer,
+                borderColor: colors.borderSubtle,
+              },
+            ]}
+          >
+            <Text
+              style={[styles.errorText, { color: colors.onSurfaceVariant }]}
+              numberOfLines={2}
+            >
+              Couldn't load dashboard stats. {statsError}
+            </Text>
+            <Pressable onPress={refresh} hitSlop={8}>
+              <Text
+                style={[styles.retryText, { color: colors.primaryContainer }]}
+              >
+                Retry
+              </Text>
+            </Pressable>
+          </View>
+        ) : (
+          <TodayHero stats={stats} loading={statsLoading} />
+        )}
+
+        <View>
+          <OrderPipelinePanel dashboard={dashboard} />
+          <FleetPanel stats={stats} />
+          <AttentionPanel stats={stats} />
+          <PlatformPanel stats={stats} />
+        </View>
 
         <CouponWheelBanner
           onCouponManager={() => router.push("/coupons")}
@@ -168,6 +167,27 @@ const styles = StyleSheet.create({
   content: {
     gap: Spacing.lg,
     paddingBottom: Spacing.md,
+  },
+  errorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: Spacing.sm,
+    marginHorizontal: Spacing.gutter,
+    padding: Spacing.sm,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+  },
+  errorText: {
+    flex: 1,
+    fontFamily: FontFamily.body,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  retryText: {
+    fontFamily: FontFamily.body,
+    fontSize: 13,
+    fontWeight: "700",
   },
   panicSection: {
     marginTop: Spacing.lg,

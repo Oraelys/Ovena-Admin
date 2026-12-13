@@ -18,9 +18,9 @@ export interface DashboardStats {
   referrals: { eligible_users_for_payout: number };
 }
 
-export type CouponType = 'delivery' | 'itemdiscount' | string; // only these two seen so far
-export type CouponScope = 'global' | 'business' | string;
-export type CouponDiscountType = 'percent' | 'fixed' | string; // only "percent" confirmed live
+export type CouponType = "delivery" | "itemdiscount" | string; // only these two seen so far
+export type CouponScope = "global" | "business" | string;
+export type CouponDiscountType = "percent" | "fixed" | string; // only "percent" confirmed live
 
 export interface Coupon {
   id: number;
@@ -59,7 +59,7 @@ export interface CreateCouponPayload {
   max_uses: number;
   valid_from: string;
   valid_until: string;
-  item?: number;       // required when coupon_type === 'itemdiscount'
+  item?: number; // required when coupon_type === 'itemdiscount'
   buy_amount?: number;
   get_amount?: number;
   buy_item?: number | null;
@@ -106,8 +106,12 @@ export interface AdminAppUser {
   roles: string[];
 }
 
-export type SupportTicketStatus = 'open' | 'in_progress' | 'closed';
-export type SupportTicketPriority = 'low' | 'medium' | 'high';
+export type SupportTicketStatus =
+  | "open"
+  | "in_progress"
+  | "resolved"
+  | "closed";
+export type SupportTicketPriority = "low" | "medium" | "high";
 
 export interface SupportTicket {
   id: string; // ULID, e.g. "01KXG4YNFEBSA11YETVRZ72ZA8"
@@ -131,10 +135,10 @@ export interface WithdrawalUser {
 }
 
 export type WithdrawalStatus =
-  | 'pending_batch'
-  | 'processing'
-  | 'completed'
-  | 'failed'
+  | "pending_batch"
+  | "processing"
+  | "completed"
+  | "failed"
   | string; // widened — only "pending_batch" was seen in the (stub) sample
 
 export interface Withdrawal {
@@ -166,7 +170,12 @@ export interface DriverUser {
   is_approved: boolean;
 }
 
-export type OnboardingStatus = 'draft' | 'submitted' | 'approved' | 'rejected' | string;
+export type OnboardingStatus =
+  | "draft"
+  | "submitted"
+  | "approved"
+  | "rejected"
+  | string;
 
 /**
  * Driver — GET /api/admin/employees/drivers/
@@ -214,8 +223,8 @@ export interface PaginatedResponse<T> {
   results: T[];
 }
 
-export type PlanInterval = 'monthly' | 'yearly' | string;
-export type PlanAudience = 'business' | 'driver' | 'customer' | string;
+export type PlanInterval = "monthly" | "yearly" | string;
+export type PlanAudience = "business" | "driver" | "customer" | string;
 
 export interface Plan {
   id: number;
@@ -241,23 +250,26 @@ export interface ReferralPayout {
 }
 
 export interface AllAppData {
-   stats: DashboardStats;
-   coupons: Coupon[];
-   businesses: PaginatedResponse<Business>;
-   users: PaginatedResponse<AdminAppUser>;
-   supportTickets: PaginatedResponse<SupportTicket>;
-   withdrawals: PaginatedResponse<Withdrawal>;
-   drivers: PaginatedResponse<Driver>;
-   features: PaginatedResponse<Feature>;
-   plans: PaginatedResponse<Plan>;
-   referralPayouts: PaginatedResponse<ReferralPayout>;
- }
+  stats: DashboardStats;
+  coupons: Coupon[];
+  businesses: PaginatedResponse<Business>;
+  users: PaginatedResponse<AdminAppUser>;
+  supportTickets: PaginatedResponse<SupportTicket>;
+  withdrawals: PaginatedResponse<Withdrawal>;
+  drivers: PaginatedResponse<Driver>;
+  features: PaginatedResponse<Feature>;
+  plans: PaginatedResponse<Plan>;
+  referralPayouts: PaginatedResponse<ReferralPayout>;
+}
 
-
- export type TicketStatus   = 'open' | 'in_progress' | 'closed';
-export type TicketPriority = 'low' | 'medium' | 'high';
-export type OwnerRole      = 'customer' | 'driver' | 'business_admin' | 'business_staff';
-export type MessageSenderType = OwnerRole | 'support';
+export type TicketStatus = "open" | "in_progress" | "resolved" | "closed";
+export type TicketPriority = "low" | "medium" | "high";
+export type OwnerRole =
+  | "customer"
+  | "driver"
+  | "business_admin"
+  | "business_staff";
+export type MessageSenderType = OwnerRole | "support";
 
 export interface SupportTicket {
   id: string;
@@ -271,14 +283,16 @@ export interface SupportTicket {
   owner_role: OwnerRole;
   owner_id: string;
   owner_email: string | null;
+  assigned_to?: number | null;
+  assigned_identifier?: string | null;
 }
 
 export interface MessageAttachment {
   id: string;
-  file: string;               // R2 URL
+  file: string; // R2 URL
   original_filename: string;
-  content_type: string;       // e.g. "image/jpeg"
-  file_size: number;          // bytes
+  content_type: string; // e.g. "image/jpeg"
+  file_size: number; // bytes
   created_at: string;
 }
 
@@ -304,13 +318,11 @@ export interface TicketMessagesResponse {
 }
 
 export interface SendTicketMessagePayload {
-  id?: string;           // ⚠️ UNVERIFIED purpose — likely a client-generated
-                          // idempotency key (see note below). Optional until confirmed required.
+  id?: string; // ⚠️ UNVERIFIED purpose — likely a client-generated
+  // idempotency key (see note below). Optional until confirmed required.
   message: string;
   attachments: string[]; // attachment IDs, NOT raw files/URLs — see upload note below
 }
-
-
 
 /**
  * GET /api/admin/coupons/wheel/all/ — list item shape.
@@ -346,4 +358,9 @@ export interface CreateSpinWheelPayload {
   max_entries_amount: number;
   is_active: boolean;
   coupon_ids: number[];
+}
+
+export interface AdminAccount {
+  user: { id: number; email: string | null; phone_number: string | null };
+  profile: { id: number; role: string; name: string };
 }

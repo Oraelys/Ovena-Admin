@@ -51,6 +51,14 @@ export default function OpsScreen() {
         />
 
         <OpsCard
+  icon="wallet-outline"
+  title="Finance"
+  subtitle="Revenue, payouts, wallet credits & commission rates"
+  onPress={() => router.push('/ops/finance' as any)}
+  colors={colors}
+/>
+
+        <OpsCard
           icon="pricetag-outline"
           title="Promotions"
           subtitle="Coupons, referral bonuses, discounts & happy hour"

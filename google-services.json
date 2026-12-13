@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "881093659695",
-    "project_id": "ovena-admin",
-    "storage_bucket": "ovena-admin.firebasestorage.app"
+    "project_number": "643281891459",
+    "project_id": "my-ovena",
+    "storage_bucket": "my-ovena.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:881093659695:android:c50a29fdb7db4424a40ada",
+        "mobilesdk_app_id": "1:643281891459:android:c89e1c8c7fc72f1d416bb6",
         "android_client_info": {
           "package_name": "com.oraelys.Admin_app"
         }
@@ -15,7 +15,64 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyBswdbDIECNtOdGSJV-7wAuwNFyHDxckJM"
+          "current_key": "AIzaSyDp_vlhf5Vr52haeQ1J10zAaInobJFqOvA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:643281891459:android:c5a5b6464588a052416bb6",
+        "android_client_info": {
+          "package_name": "com.ovena.ovenariders"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDp_vlhf5Vr52haeQ1J10zAaInobJFqOvA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:643281891459:android:cf14e249618cc98c416bb6",
+        "android_client_info": {
+          "package_name": "com.ovena.restaurantapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDp_vlhf5Vr52haeQ1J10zAaInobJFqOvA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:643281891459:android:fbb6ff9edd81a016416bb6",
+        "android_client_info": {
+          "package_name": "com.ovena.userapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDp_vlhf5Vr52haeQ1J10zAaInobJFqOvA"
         }
       ],
       "services": {
