@@ -45,7 +45,7 @@ import { FontFamily, Spacing } from '@/constants/theme';
 import { useTheme } from '@/context/ThemeContext';
 import { useEnforcementAction } from '@/hooks/useEnforcementAction';
 import { issueIdentityBan, issuePenalty, issueSuspension } from '@/services/actionsApi';
-import { BanLevel, SuspensionLevel, SuspensionScope } from '@/types/enforcement';
+import { BanLevel, EnforcementTarget, SuspensionLevel, SuspensionScope } from '@/types/enforcement';
 import { isoDaysFromNow, splitList, toPositiveInt } from '@/utils/enforcement';
 import { ROLE_LABEL } from '@/utils/roles';
 
@@ -61,13 +61,26 @@ type Props = {
   visible: boolean;
   onClose: () => void;
   onIssued: () => void;
+  /** When set, the form is locked to this user / profile (see EnforcementTarget). */
+  target?: EnforcementTarget;
 };
+
+/** "Applies to …" box that replaces the pickers when the target is fixed. */
+function TargetBanner({ caption, label }: { caption: string; label: string }) {
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.target, { backgroundColor: colors.surface, borderColor: colors.borderSubtle }]}>
+      <Text style={[styles.targetCaption, { color: colors.onSurfaceVariant }]}>{caption}</Text>
+      <Text style={[styles.targetLabel, { color: colors.onSurface }]} numberOfLines={2}>{label}</Text>
+    </View>
+  );
+}
 
 // ════════════════════════════════════════════════════════════════════════════
 // Penalty
 // ════════════════════════════════════════════════════════════════════════════
 
-export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
+export function IssuePenaltyModal({ visible, onClose, onIssued, target }: Props) {
   const { busy, error, run, clearError } = useEnforcementAction();
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -82,8 +95,11 @@ export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
 
   useEffect(() => {
     if (!visible) return;
-    setUserId(''); setRole(''); setPoints(1); setCategory('other'); setReason('');
-    setBusinessId(''); setExpiresDays(''); setEvidence('');
+    setUserId(target ? String(target.userId) : '');
+    setRole(target?.role ?? '');
+    setPoints(1); setCategory('other'); setReason('');
+    setBusinessId(target?.businessId ? String(target.businessId) : '');
+    setExpiresDays(''); setEvidence('');
     setFormError(null); clearError();
   }, [visible]);
 
@@ -130,7 +146,7 @@ export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
     <FormModal
       visible={visible}
       title="Issue penalty"
-      subtitle="Adds penalty points to one of the user's profiles."
+      subtitle={target ? 'Adds penalty points to this profile.' : "Adds penalty points to one of the user's profiles."}
       busy={busy}
       onClose={onClose}
       footer={
@@ -140,8 +156,14 @@ export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
         </>
       }
     >
-      <UserIdField value={userId} onChange={setUserId} />
-      <ChipSelect label="Profile" options={ROLE_OPTIONS} value={role} onChange={setRole} disabled={busy} />
+      {target ? (
+        <TargetBanner caption="Applies to" label={target.label} />
+      ) : (
+        <>
+          <UserIdField value={userId} onChange={setUserId} />
+          <ChipSelect label="Profile" options={ROLE_OPTIONS} value={role} onChange={setRole} disabled={busy} />
+        </>
+      )}
       <Stepper
         label="Points"
         value={points}
@@ -160,7 +182,9 @@ export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
         autoCapitalize="sentences"
         editable={!busy}
       />
-      <BusinessIdField label="Business (optional)" value={businessId} onChange={setBusinessId} hint="Only if this is tied to a specific business." />
+      {!target && (
+        <BusinessIdField label="Business (optional)" value={businessId} onChange={setBusinessId} hint="Only if this is tied to a specific business." />
+      )}
       <TextField
         label="Expires in (days, optional)"
         value={expiresDays}
@@ -203,7 +227,7 @@ const SCOPE_HINT: Record<SuspensionScope, string> = {
   business: 'Blocks the business and everything under it.',
 };
 
-export function IssueSuspensionModal({ visible, onClose, onIssued }: Props) {
+export function IssueSuspensionModal({ visible, onClose, onIssued, target }: Props) {
   const { busy, error, run, clearError } = useEnforcementAction();
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -219,7 +243,10 @@ export function IssueSuspensionModal({ visible, onClose, onIssued }: Props) {
 
   useEffect(() => {
     if (!visible) return;
-    setScope('profile'); setLevel('temporary'); setUserId(''); setRole(''); setBusinessId('');
+    setScope('profile'); setLevel('temporary');
+    setUserId(target ? String(target.userId) : '');
+    setRole(target?.role ?? '');
+    setBusinessId(target?.businessId ? String(target.businessId) : '');
     setReason(''); setRestrictions(''); setDays('7'); setRevoke(false);
     setFormError(null); clearError();
   }, [visible]);
@@ -277,15 +304,19 @@ export function IssueSuspensionModal({ visible, onClose, onIssued }: Props) {
         </>
       }
     >
-      <ChipSelect label="Scope" options={SCOPE_OPTIONS} value={scope} onChange={setScope} disabled={busy} />
+      {target ? (
+        <TargetBanner caption="Suspends this profile" label={target.label} />
+      ) : (
+        <ChipSelect label="Scope" options={SCOPE_OPTIONS} value={scope} onChange={setScope} disabled={busy} />
+      )}
       <ChipSelect label="Level" options={LEVEL_OPTIONS} value={level} onChange={setLevel} disabled={busy} />
 
-      {scope !== 'business' && <UserIdField value={userId} onChange={setUserId} />}
-      {scope === 'profile' && (
+      {!target && scope !== 'business' && <UserIdField value={userId} onChange={setUserId} />}
+      {!target && scope === 'profile' && (
         <ChipSelect label="Profile" options={ROLE_OPTIONS} value={role} onChange={setRole} disabled={busy} />
       )}
-      {scope === 'business' && <BusinessIdField label="Business" value={businessId} onChange={setBusinessId} />}
-      {scope === 'profile' && (
+      {!target && scope === 'business' && <BusinessIdField label="Business" value={businessId} onChange={setBusinessId} />}
+      {!target && scope === 'profile' && (
         <BusinessIdField
           label="Business (optional)"
           value={businessId}
@@ -351,7 +382,7 @@ interface BanDraft {
   deviceIds: string[];
 }
 
-export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
+export function IssueIdentityBanModal({ visible, onClose, onIssued, target }: Props) {
   const { colors } = useTheme();
   const { busy, error, run, clearError } = useEnforcementAction();
   const [formError, setFormError] = useState<string | null>(null);
@@ -371,7 +402,7 @@ export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
 
   useEffect(() => {
     if (!visible) return;
-    setStep('form'); setLevel('permanent'); setReason(''); setUserIds(''); setPhones(''); setEmails('');
+    setStep('form'); setLevel('permanent'); setReason(''); setUserIds(target ? String(target.userId) : ''); setPhones(''); setEmails('');
     setBvns(''); setNins(''); setBankAccounts(''); setDeviceIds(''); setDays('30'); setRevoke(true);
     setFormError(null); clearError();
   }, [visible]);
@@ -440,7 +471,9 @@ export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
       title={step === 'form' ? 'Ban identities' : 'Confirm ban'}
       subtitle={
         step === 'form'
-          ? 'Bans the linked accounts and denylists the identifiers below.'
+          ? target
+            ? 'Bans this whole account. Add identifiers to denylist them too.'
+            : 'Bans the linked accounts and denylists the identifiers below.'
           : `${level === 'permanent' ? 'Permanent' : `${days}-day`} ban — this is hard to undo in bulk.`
       }
       busy={busy}
@@ -478,7 +511,11 @@ export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
             multiline
             autoCapitalize="sentences"
           />
-          <UserIdsField value={userIds} onChange={setUserIds} />
+          {target ? (
+            <TargetBanner caption="Bans the whole account" label={target.label} />
+          ) : (
+            <UserIdsField value={userIds} onChange={setUserIds} />
+          )}
           <TextField label="Phone numbers" value={phones} onChangeText={setPhones} placeholder="Comma or line separated" multiline />
           <TextField label="Emails" value={emails} onChangeText={setEmails} placeholder="Comma or line separated" multiline />
           <TextField label="BVNs" value={bvns} onChangeText={setBvns} placeholder="Comma or line separated" multiline />
@@ -518,6 +555,9 @@ export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
 }
 
 const styles = StyleSheet.create({
+  target: { borderWidth: 1, borderRadius: 8, padding: Spacing.sm, gap: 2, marginTop: Spacing.xs },
+  targetCaption: { fontFamily: FontFamily.mono, fontSize: 10, letterSpacing: 0.4, textTransform: 'uppercase' },
+  targetLabel: { fontFamily: FontFamily.heading, fontSize: 14, fontWeight: '700' },
   reason: { fontFamily: FontFamily.body, fontSize: 13, lineHeight: 18 },
   summary: { gap: 6, marginVertical: Spacing.xs },
   summaryRow: { flexDirection: 'row', justifyContent: 'space-between' },

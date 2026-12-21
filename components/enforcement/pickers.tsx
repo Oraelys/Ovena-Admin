@@ -21,10 +21,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Modal,
+  Platform,
   Pressable,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -33,6 +34,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { FieldLabel, Hint } from '@/components/enforcement/ui';
+import { Skeleton } from '@/components/Skeleton';
 import { UserPickerModal } from '@/components/notifications/UserPickerModal';
 import { FontFamily, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/context/ThemeContext';
@@ -155,6 +157,9 @@ function BusinessPickerModal({
   const { businesses, loading, error } = useBusinesses();
   const [query, setQuery] = useState('');
 
+  // Android modals draw edge-to-edge — keep the header clear of the status bar.
+  const topPad = Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 0) : 0;
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return businesses;
@@ -168,8 +173,14 @@ function BusinessPickerModal({
   }, [businesses, query]);
 
   return (
-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View style={[styles.sheet, { backgroundColor: colors.background }]}>
+    <Modal
+      visible
+      animationType="slide"
+      presentationStyle="pageSheet"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={[styles.sheet, { backgroundColor: colors.background, paddingTop: topPad }]}>
         <View style={[styles.sheetHeader, { borderBottomColor: colors.borderSubtle }]}>
           <Text style={[styles.sheetTitle, { color: colors.onSurface }]}>Pick a business</Text>
           <Pressable onPress={onClose} style={[styles.doneBtn, { backgroundColor: colors.primaryContainer }]}>
@@ -192,7 +203,19 @@ function BusinessPickerModal({
         {!!error && <Text style={[styles.error, { color: colors.error }]}>{error}</Text>}
 
         {loading && businesses.length === 0 ? (
-          <ActivityIndicator color={colors.primaryContainer} style={{ marginTop: Spacing.xl }} />
+          <View style={{ paddingHorizontal: Spacing.gutter, gap: Spacing.xs }}>
+            {Array.from({ length: 7 }).map((_, i) => (
+              <View
+                key={i}
+                style={[styles.bizRow, { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle }]}
+              >
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Skeleton width={i % 2 === 0 ? '58%' : '44%'} height={14} />
+                  <Skeleton width={i % 2 === 0 ? '36%' : '50%'} height={11} />
+                </View>
+              </View>
+            ))}
+          </View>
         ) : (
           <FlatList
             data={filtered}

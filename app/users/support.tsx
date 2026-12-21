@@ -326,7 +326,7 @@ export default function SupportScreen() {
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.tabBar}
-                style={{ marginBottom: Spacing.md }}
+                style={{ marginBottom: Spacing.md, flexGrow: 0 }}
                 renderItem={({ item: tab }) => {
                   const active = ownerRoleFilter === tab.key;
                   return (

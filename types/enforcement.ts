@@ -32,6 +32,22 @@
 /** A related object the backend may send either as a bare id or expanded. */
 export type RelatedRef = number | string | { id: number | string; [key: string]: unknown };
 
+/**
+ * A fixed target for an issue form opened from somewhere that already knows
+ * who it's about (the user detail screen). The form then hides its user /
+ * profile / business pickers and applies to exactly this.
+ */
+export interface EnforcementTarget {
+  userId: number;
+  /** The profile (role) the action applies to, e.g. "driver". Omit for a
+   *  whole-account action (identity bans). */
+  role?: string;
+  /** The business that profile belongs to, when it has one. */
+  businessId?: number;
+  /** Shown at the top of the popup, e.g. "Driver · ada@example.com". */
+  label: string;
+}
+
 // ── penalties ───────────────────────────────────────────────────────────────
 
 export interface Penalty {

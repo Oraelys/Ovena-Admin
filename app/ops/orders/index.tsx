@@ -113,6 +113,7 @@ export default function OpsOrdersScreen() {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
+        style={styles.filterScroll}
         contentContainerStyle={styles.filterRow}
       >
         {STATUS_FILTERS.map((f) => {
@@ -292,6 +293,8 @@ function OrderRowSkeleton() {
 }
 
 const styles = StyleSheet.create({
+  // Horizontal ScrollViews default to flexGrow:1 — keep the chip row its own height.
+  filterScroll: { flexGrow: 0 },
   filterRow: {
     gap: Spacing.sm,
     paddingHorizontal: Spacing.gutter,

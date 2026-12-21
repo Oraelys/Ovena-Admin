@@ -1,0 +1,693 @@
+diff --git a/app/analytics/[section].tsx b/app/analytics/[section].tsx
+index 7d6547d..e9b9645 100644
+--- a/app/analytics/[section].tsx
++++ b/app/analytics/[section].tsx
+@@ -293,6 +293,7 @@ export default function AnalyticsSectionScreen() {
+         <ScrollView
+           horizontal
+           showsHorizontalScrollIndicator={false}
++          style={{ flexGrow: 0 }}
+           contentContainerStyle={styles.chipRow}
+         >
+           {PERIOD_CHOICES.map((p) => (
+@@ -316,6 +317,7 @@ export default function AnalyticsSectionScreen() {
+         <ScrollView
+           horizontal
+           showsHorizontalScrollIndicator={false}
++          style={{ flexGrow: 0 }}
+           contentContainerStyle={styles.chipRow}
+         >
+           <Text style={[styles.chipLabel, { color: colors.onSurfaceVariant }]}>
+@@ -336,6 +338,7 @@ export default function AnalyticsSectionScreen() {
+         <ScrollView
+           horizontal
+           showsHorizontalScrollIndicator={false}
++          style={{ flexGrow: 0 }}
+           contentContainerStyle={styles.chipRow}
+         >
+           <Text style={[styles.chipLabel, { color: colors.onSurfaceVariant }]}>
+diff --git a/app/ops/orders/index.tsx b/app/ops/orders/index.tsx
+index ceb384c..f781bdf 100644
+--- a/app/ops/orders/index.tsx
++++ b/app/ops/orders/index.tsx
+@@ -113,6 +113,7 @@ export default function OpsOrdersScreen() {
+       <ScrollView
+         horizontal
+         showsHorizontalScrollIndicator={false}
++        style={styles.filterScroll}
+         contentContainerStyle={styles.filterRow}
+       >
+         {STATUS_FILTERS.map((f) => {
+@@ -292,6 +293,8 @@ function OrderRowSkeleton() {
+ }
+ 
+ const styles = StyleSheet.create({
++  // Horizontal ScrollViews default to flexGrow:1 — keep the chip row its own height.
++  filterScroll: { flexGrow: 0 },
+   filterRow: {
+     gap: Spacing.sm,
+     paddingHorizontal: Spacing.gutter,
+diff --git a/app/users/detail/[userId].tsx b/app/users/detail/[userId].tsx
+index 09c17d1..8241ea8 100644
+--- a/app/users/detail/[userId].tsx
++++ b/app/users/detail/[userId].tsx
+@@ -26,6 +26,18 @@
+  * no spinner flash) and records the change in utils/userStatusOverrides so
+  * the Users tab list reflects it immediately.
+  *
++ * ── Enforcement (REAL, wired) ──
++ * From here an admin can act on exactly what they're looking at:
++ *   - identity card  → "Ban Account": an identity ban on the WHOLE account
++ *                      (POST /api/admin/identity-bans/, user_ids: [this user])
++ *   - each profile   → "Penalty" and "Suspend", scoped to THAT profile
++ *                      (POST /api/admin/penalties/ and /api/admin/suspensions/
++ *                      with scope "profile" and the profile's role). The
++ *                      forms (components/enforcement/IssueModals) open locked
++ *                      to this user / profile, so there's nothing to pick.
++ * The driver / business "Suspend" stubs that used to sit here were replaced
++ * by the real profile suspension. After issuing, the screen reloads quietly.
++ *
+  * All other actions are console.log stubs — their endpoints aren't wired yet.
+  */
+ 
+@@ -34,13 +46,21 @@ import { ScrollView, View, Text, Pressable, ActivityIndicator, StyleSheet } from
+ import { useLocalSearchParams, Stack } from 'expo-router';
+ import { Ionicons } from '@expo/vector-icons';
+ 
++import {
++  IssueIdentityBanModal,
++  IssuePenaltyModal,
++  IssueSuspensionModal,
++} from '@/components/enforcement/IssueModals';
+ import ScreenWrapper from '@/components/ScreenWrapper';
++import { Toast } from '@/components/support/Toast';
+ import { StatusReasonNote } from '@/components/users/StatusReasonNote';
+ import { ResetPasswordModal, UserStatusModal } from '@/components/users/UserActionModals';
+ import { useTheme } from '@/context/ThemeContext';
+ import { useAuth } from '@/context/AuthContext';
+ import { Spacing, Radius, FontFamily } from '@/constants/theme';
++import { useToast } from '@/hooks/useToast';
+ import { fetchUserDetail, UserDetailApiError } from '@/services/userDetailApi';
++import { EnforcementTarget } from '@/types/enforcement';
+ import { UserDetailResponse } from '@/types/userDetail';
+ import { normalizeRole, ROLE_LABEL, NormalizedRole } from '@/utils/roles';
+ import { setUserActiveOverride } from '@/utils/userStatusOverrides';
+@@ -55,11 +75,22 @@ export default function UserDetailScreen() {
+   const [error, setError] = useState<string | null>(null);
+   const [resetVisible, setResetVisible] = useState(false);
+   const [statusVisible, setStatusVisible] = useState(false);
++  const { show, toastProps } = useToast();
++  // Enforcement popups. The target is kept after close so the popup's
++  // content doesn't change while it fades out.
++  const [penaltyOpen, setPenaltyOpen] = useState(false);
++  const [suspendOpen, setSuspendOpen] = useState(false);
++  const [banOpen, setBanOpen] = useState(false);
++  const [target, setTarget] = useState<EnforcementTarget | undefined>(undefined);
+ 
+-  const load = useCallback(async () => {
++  /** `silent` refreshes in the background — no spinner, and a failure keeps
++   *  the screen as it is instead of replacing it with the error state. */
++  const load = useCallback(async (silent = false) => {
+     if (!userId || !tokens?.accessToken) return;
+-    setLoading(true);
+-    setError(null);
++    if (!silent) {
++      setLoading(true);
++      setError(null);
++    }
+     try {
+       const result = await fetchUserDetail(userId, tokens.accessToken);
+       // Diagnostic: if the backend ever returns the status reason on this
+@@ -68,10 +99,12 @@ export default function UserDetailScreen() {
+       console.log('👤 [UserDetail] 🔎 user keys:', Object.keys(result.user));
+       setDetail(result);
+     } catch (err) {
+-      const message = err instanceof UserDetailApiError ? err.message : 'Failed to load user';
+-      setError(message);
++      if (!silent) {
++        const message = err instanceof UserDetailApiError ? err.message : 'Failed to load user';
++        setError(message);
++      }
+     } finally {
+-      setLoading(false);
++      if (!silent) setLoading(false);
+     }
+   }, [userId, tokens]);
+ 
+@@ -109,7 +142,7 @@ export default function UserDetailScreen() {
+           <Text style={{ color: colors.error, textAlign: 'center', marginBottom: Spacing.md }}>
+             {error ?? 'User not found'}
+           </Text>
+-          <Pressable onPress={load} style={[styles.retryBtn, { backgroundColor: colors.primaryContainer }]}>
++          <Pressable onPress={() => load()} style={[styles.retryBtn, { backgroundColor: colors.primaryContainer }]}>
+             <Text style={{ color: colors.onPrimaryContainer, fontFamily: FontFamily.body, fontWeight: '700' }}>
+               Retry
+             </Text>
+@@ -123,6 +156,27 @@ export default function UserDetailScreen() {
+   const normalizedRoles = user.roles.map((r) => normalizeRole(r) as NormalizedRole);
+   const userLabel = user.email ?? user.phone_number ?? `User #${user.id}`;
+ 
++  // ── enforcement launchers ──────────────────────────────────────────────
++  // Profile actions carry the profile's role (spelled like the profiles keys:
++  // customer / driver / business_admin / business_staff) and, for the two
++  // business-side profiles, the business it belongs to.
++  const openProfileAction = (kind: 'penalty' | 'suspension', role: NormalizedRole, businessId?: number) => {
++    setTarget({ userId: user.id, role, businessId, label: `${ROLE_LABEL[role]} · ${userLabel}` });
++    if (kind === 'penalty') setPenaltyOpen(true);
++    else setSuspendOpen(true);
++  };
++  const openBan = () => {
++    setTarget({ userId: user.id, label: `Whole account · ${userLabel}` });
++    setBanOpen(true);
++  };
++  const afterIssued = (message: string) => {
++    setPenaltyOpen(false);
++    setSuspendOpen(false);
++    setBanOpen(false);
++    show(message);
++    load(true);
++  };
++
+   return (
+     <ScreenWrapper>
+       <Stack.Screen options={{ title: userLabel }} />
+@@ -163,6 +217,13 @@ export default function UserDetailScreen() {
+               colors={colors}
+               onPress={() => setStatusVisible(true)}
+             />
++            <ActionButton
++              label="Ban Account"
++              icon="ban-outline"
++              accent="error"
++              colors={colors}
++              onPress={openBan}
++            />
+           </ActionRow>
+         </View>
+ 
+@@ -184,6 +245,8 @@ export default function UserDetailScreen() {
+               <ActionButton label="Refund" icon="cash-outline" colors={colors} onPress={() => runAction('refund', 'customer')} />
+               <ActionButton label="Credit Wallet" icon="wallet-outline" accent="lava" colors={colors} onPress={() => runAction('credit_wallet', 'customer')} />
+               <ActionButton label="Issue Coupon" icon="pricetag-outline" accent="lava" colors={colors} onPress={() => runAction('issue_coupon', 'customer')} />
++              <ActionButton label="Penalty" icon="alert-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('penalty', 'customer')} />
++              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('suspension', 'customer')} />
+             </ActionRow>
+           </ProfileSection>
+         )}
+@@ -218,7 +281,8 @@ export default function UserDetailScreen() {
+             />
+             <ActionRow colors={colors}>
+               <ActionButton label="Approve" icon="checkmark-circle-outline" colors={colors} onPress={() => runAction('approve', 'driver')} />
+-              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => runAction('suspend', 'driver')} />
++              <ActionButton label="Penalty" icon="alert-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('penalty', 'driver')} />
++              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('suspension', 'driver')} />
+               <ActionButton label="Block" icon="close-circle-outline" accent="error" colors={colors} onPress={() => runAction('block', 'driver')} />
+               <ActionButton label="Verify Documents" icon="document-text-outline" colors={colors} onPress={() => runAction('verify_documents', 'driver')} />
+               <ActionButton label="Assign Delivery" icon="navigate-outline" accent="lava" colors={colors} onPress={() => runAction('assign_delivery', 'driver')} />
+@@ -237,7 +301,8 @@ export default function UserDetailScreen() {
+             <InfoRow label="Contact phone" value={detail.business.phone_number} colors={colors} />
+             <ActionRow colors={colors}>
+               <ActionButton label="Approve" icon="checkmark-circle-outline" colors={colors} onPress={() => runAction('approve', 'business')} />
+-              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => runAction('suspend', 'business')} />
++              <ActionButton label="Penalty" icon="alert-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('penalty', 'business_admin', detail.business?.id)} />
++              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('suspension', 'business_admin', detail.business?.id)} />
+               <ActionButton label="Feature" icon="star-outline" accent="lava" colors={colors} onPress={() => runAction('feature', 'business')} />
+               <ActionButton label="Edit Commission" icon="pricetag-outline" colors={colors} onPress={() => runAction('edit_commission', 'business')} />
+               <ActionButton label="Add Promotion" icon="megaphone-outline" accent="lava" colors={colors} onPress={() => runAction('add_promotion', 'business')} />
+@@ -260,6 +325,8 @@ export default function UserDetailScreen() {
+             <ActionRow colors={colors}>
+               <ActionButton label="Revoke Device" icon="phone-portrait-outline" accent="error" colors={colors} onPress={() => runAction('revoke_device', 'business_staff')} />
+               <ActionButton label="Deactivate Staff" icon="person-remove-outline" accent="error" colors={colors} onPress={() => runAction('deactivate_staff', 'business_staff')} />
++              <ActionButton label="Penalty" icon="alert-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('penalty', 'business_staff', detail.business_staff?.branch?.business)} />
++              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('suspension', 'business_staff', detail.business_staff?.branch?.business)} />
+             </ActionRow>
+           </ProfileSection>
+         )}
+@@ -291,6 +358,27 @@ export default function UserDetailScreen() {
+         onClose={() => setStatusVisible(false)}
+         onChanged={handleStatusChanged}
+       />
++
++      <IssuePenaltyModal
++        visible={penaltyOpen}
++        target={target}
++        onClose={() => setPenaltyOpen(false)}
++        onIssued={() => afterIssued('Penalty issued')}
++      />
++      <IssueSuspensionModal
++        visible={suspendOpen}
++        target={target}
++        onClose={() => setSuspendOpen(false)}
++        onIssued={() => afterIssued('Suspension issued')}
++      />
++      <IssueIdentityBanModal
++        visible={banOpen}
++        target={target}
++        onClose={() => setBanOpen(false)}
++        onIssued={() => afterIssued('Account banned')}
++      />
++
++      <Toast {...toastProps} />
+     </ScreenWrapper>
+   );
+ }
+diff --git a/app/users/support.tsx b/app/users/support.tsx
+index fec0e43..daa652a 100644
+--- a/app/users/support.tsx
++++ b/app/users/support.tsx
+@@ -326,7 +326,7 @@ export default function SupportScreen() {
+                 horizontal
+                 showsHorizontalScrollIndicator={false}
+                 contentContainerStyle={styles.tabBar}
+-                style={{ marginBottom: Spacing.md }}
++                style={{ marginBottom: Spacing.md, flexGrow: 0 }}
+                 renderItem={({ item: tab }) => {
+                   const active = ownerRoleFilter === tab.key;
+                   return (
+diff --git a/components/enforcement/IssueModals.tsx b/components/enforcement/IssueModals.tsx
+index 559d47d..088f549 100644
+--- a/components/enforcement/IssueModals.tsx
++++ b/components/enforcement/IssueModals.tsx
+@@ -45,7 +45,7 @@ import { FontFamily, Spacing } from '@/constants/theme';
+ import { useTheme } from '@/context/ThemeContext';
+ import { useEnforcementAction } from '@/hooks/useEnforcementAction';
+ import { issueIdentityBan, issuePenalty, issueSuspension } from '@/services/actionsApi';
+-import { BanLevel, SuspensionLevel, SuspensionScope } from '@/types/enforcement';
++import { BanLevel, EnforcementTarget, SuspensionLevel, SuspensionScope } from '@/types/enforcement';
+ import { isoDaysFromNow, splitList, toPositiveInt } from '@/utils/enforcement';
+ import { ROLE_LABEL } from '@/utils/roles';
+ 
+@@ -61,13 +61,26 @@ type Props = {
+   visible: boolean;
+   onClose: () => void;
+   onIssued: () => void;
++  /** When set, the form is locked to this user / profile (see EnforcementTarget). */
++  target?: EnforcementTarget;
+ };
+ 
++/** "Applies to …" box that replaces the pickers when the target is fixed. */
++function TargetBanner({ caption, label }: { caption: string; label: string }) {
++  const { colors } = useTheme();
++  return (
++    <View style={[styles.target, { backgroundColor: colors.surface, borderColor: colors.borderSubtle }]}>
++      <Text style={[styles.targetCaption, { color: colors.onSurfaceVariant }]}>{caption}</Text>
++      <Text style={[styles.targetLabel, { color: colors.onSurface }]} numberOfLines={2}>{label}</Text>
++    </View>
++  );
++}
++
+ // ════════════════════════════════════════════════════════════════════════════
+ // Penalty
+ // ════════════════════════════════════════════════════════════════════════════
+ 
+-export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
++export function IssuePenaltyModal({ visible, onClose, onIssued, target }: Props) {
+   const { busy, error, run, clearError } = useEnforcementAction();
+   const [formError, setFormError] = useState<string | null>(null);
+ 
+@@ -82,8 +95,11 @@ export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
+ 
+   useEffect(() => {
+     if (!visible) return;
+-    setUserId(''); setRole(''); setPoints(1); setCategory('other'); setReason('');
+-    setBusinessId(''); setExpiresDays(''); setEvidence('');
++    setUserId(target ? String(target.userId) : '');
++    setRole(target?.role ?? '');
++    setPoints(1); setCategory('other'); setReason('');
++    setBusinessId(target?.businessId ? String(target.businessId) : '');
++    setExpiresDays(''); setEvidence('');
+     setFormError(null); clearError();
+   }, [visible]);
+ 
+@@ -130,7 +146,7 @@ export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
+     <FormModal
+       visible={visible}
+       title="Issue penalty"
+-      subtitle="Adds penalty points to one of the user's profiles."
++      subtitle={target ? 'Adds penalty points to this profile.' : "Adds penalty points to one of the user's profiles."}
+       busy={busy}
+       onClose={onClose}
+       footer={
+@@ -140,8 +156,14 @@ export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
+         </>
+       }
+     >
+-      <UserIdField value={userId} onChange={setUserId} />
+-      <ChipSelect label="Profile" options={ROLE_OPTIONS} value={role} onChange={setRole} disabled={busy} />
++      {target ? (
++        <TargetBanner caption="Applies to" label={target.label} />
++      ) : (
++        <>
++          <UserIdField value={userId} onChange={setUserId} />
++          <ChipSelect label="Profile" options={ROLE_OPTIONS} value={role} onChange={setRole} disabled={busy} />
++        </>
++      )}
+       <Stepper
+         label="Points"
+         value={points}
+@@ -160,7 +182,9 @@ export function IssuePenaltyModal({ visible, onClose, onIssued }: Props) {
+         autoCapitalize="sentences"
+         editable={!busy}
+       />
+-      <BusinessIdField label="Business (optional)" value={businessId} onChange={setBusinessId} hint="Only if this is tied to a specific business." />
++      {!target && (
++        <BusinessIdField label="Business (optional)" value={businessId} onChange={setBusinessId} hint="Only if this is tied to a specific business." />
++      )}
+       <TextField
+         label="Expires in (days, optional)"
+         value={expiresDays}
+@@ -203,7 +227,7 @@ const SCOPE_HINT: Record<SuspensionScope, string> = {
+   business: 'Blocks the business and everything under it.',
+ };
+ 
+-export function IssueSuspensionModal({ visible, onClose, onIssued }: Props) {
++export function IssueSuspensionModal({ visible, onClose, onIssued, target }: Props) {
+   const { busy, error, run, clearError } = useEnforcementAction();
+   const [formError, setFormError] = useState<string | null>(null);
+ 
+@@ -219,7 +243,10 @@ export function IssueSuspensionModal({ visible, onClose, onIssued }: Props) {
+ 
+   useEffect(() => {
+     if (!visible) return;
+-    setScope('profile'); setLevel('temporary'); setUserId(''); setRole(''); setBusinessId('');
++    setScope('profile'); setLevel('temporary');
++    setUserId(target ? String(target.userId) : '');
++    setRole(target?.role ?? '');
++    setBusinessId(target?.businessId ? String(target.businessId) : '');
+     setReason(''); setRestrictions(''); setDays('7'); setRevoke(false);
+     setFormError(null); clearError();
+   }, [visible]);
+@@ -277,15 +304,19 @@ export function IssueSuspensionModal({ visible, onClose, onIssued }: Props) {
+         </>
+       }
+     >
+-      <ChipSelect label="Scope" options={SCOPE_OPTIONS} value={scope} onChange={setScope} disabled={busy} />
++      {target ? (
++        <TargetBanner caption="Suspends this profile" label={target.label} />
++      ) : (
++        <ChipSelect label="Scope" options={SCOPE_OPTIONS} value={scope} onChange={setScope} disabled={busy} />
++      )}
+       <ChipSelect label="Level" options={LEVEL_OPTIONS} value={level} onChange={setLevel} disabled={busy} />
+ 
+-      {scope !== 'business' && <UserIdField value={userId} onChange={setUserId} />}
+-      {scope === 'profile' && (
++      {!target && scope !== 'business' && <UserIdField value={userId} onChange={setUserId} />}
++      {!target && scope === 'profile' && (
+         <ChipSelect label="Profile" options={ROLE_OPTIONS} value={role} onChange={setRole} disabled={busy} />
+       )}
+-      {scope === 'business' && <BusinessIdField label="Business" value={businessId} onChange={setBusinessId} />}
+-      {scope === 'profile' && (
++      {!target && scope === 'business' && <BusinessIdField label="Business" value={businessId} onChange={setBusinessId} />}
++      {!target && scope === 'profile' && (
+         <BusinessIdField
+           label="Business (optional)"
+           value={businessId}
+@@ -351,7 +382,7 @@ interface BanDraft {
+   deviceIds: string[];
+ }
+ 
+-export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
++export function IssueIdentityBanModal({ visible, onClose, onIssued, target }: Props) {
+   const { colors } = useTheme();
+   const { busy, error, run, clearError } = useEnforcementAction();
+   const [formError, setFormError] = useState<string | null>(null);
+@@ -371,7 +402,7 @@ export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
+ 
+   useEffect(() => {
+     if (!visible) return;
+-    setStep('form'); setLevel('permanent'); setReason(''); setUserIds(''); setPhones(''); setEmails('');
++    setStep('form'); setLevel('permanent'); setReason(''); setUserIds(target ? String(target.userId) : ''); setPhones(''); setEmails('');
+     setBvns(''); setNins(''); setBankAccounts(''); setDeviceIds(''); setDays('30'); setRevoke(true);
+     setFormError(null); clearError();
+   }, [visible]);
+@@ -440,7 +471,9 @@ export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
+       title={step === 'form' ? 'Ban identities' : 'Confirm ban'}
+       subtitle={
+         step === 'form'
+-          ? 'Bans the linked accounts and denylists the identifiers below.'
++          ? target
++            ? 'Bans this whole account. Add identifiers to denylist them too.'
++            : 'Bans the linked accounts and denylists the identifiers below.'
+           : `${level === 'permanent' ? 'Permanent' : `${days}-day`} ban — this is hard to undo in bulk.`
+       }
+       busy={busy}
+@@ -478,7 +511,11 @@ export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
+             multiline
+             autoCapitalize="sentences"
+           />
+-          <UserIdsField value={userIds} onChange={setUserIds} />
++          {target ? (
++            <TargetBanner caption="Bans the whole account" label={target.label} />
++          ) : (
++            <UserIdsField value={userIds} onChange={setUserIds} />
++          )}
+           <TextField label="Phone numbers" value={phones} onChangeText={setPhones} placeholder="Comma or line separated" multiline />
+           <TextField label="Emails" value={emails} onChangeText={setEmails} placeholder="Comma or line separated" multiline />
+           <TextField label="BVNs" value={bvns} onChangeText={setBvns} placeholder="Comma or line separated" multiline />
+@@ -518,6 +555,9 @@ export function IssueIdentityBanModal({ visible, onClose, onIssued }: Props) {
+ }
+ 
+ const styles = StyleSheet.create({
++  target: { borderWidth: 1, borderRadius: 8, padding: Spacing.sm, gap: 2, marginTop: Spacing.xs },
++  targetCaption: { fontFamily: FontFamily.mono, fontSize: 10, letterSpacing: 0.4, textTransform: 'uppercase' },
++  targetLabel: { fontFamily: FontFamily.heading, fontSize: 14, fontWeight: '700' },
+   reason: { fontFamily: FontFamily.body, fontSize: 13, lineHeight: 18 },
+   summary: { gap: 6, marginVertical: Spacing.xs },
+   summaryRow: { flexDirection: 'row', justifyContent: 'space-between' },
+diff --git a/components/enforcement/pickers.tsx b/components/enforcement/pickers.tsx
+index 002f905..c67984d 100644
+--- a/components/enforcement/pickers.tsx
++++ b/components/enforcement/pickers.tsx
+@@ -21,10 +21,11 @@
+ import { Ionicons } from '@expo/vector-icons';
+ import React, { useMemo, useState } from 'react';
+ import {
+-  ActivityIndicator,
+   FlatList,
+   Modal,
++  Platform,
+   Pressable,
++  StatusBar,
+   StyleSheet,
+   Text,
+   TextInput,
+@@ -33,6 +34,7 @@ import {
+ import { useSafeAreaInsets } from 'react-native-safe-area-context';
+ 
+ import { FieldLabel, Hint } from '@/components/enforcement/ui';
++import { Skeleton } from '@/components/Skeleton';
+ import { UserPickerModal } from '@/components/notifications/UserPickerModal';
+ import { FontFamily, Radius, Spacing } from '@/constants/theme';
+ import { useTheme } from '@/context/ThemeContext';
+@@ -155,6 +157,9 @@ function BusinessPickerModal({
+   const { businesses, loading, error } = useBusinesses();
+   const [query, setQuery] = useState('');
+ 
++  // Android modals draw edge-to-edge — keep the header clear of the status bar.
++  const topPad = Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 0) : 0;
++
+   const filtered = useMemo(() => {
+     const q = query.trim().toLowerCase();
+     if (!q) return businesses;
+@@ -168,8 +173,14 @@ function BusinessPickerModal({
+   }, [businesses, query]);
+ 
+   return (
+-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+-      <View style={[styles.sheet, { backgroundColor: colors.background }]}>
++    <Modal
++      visible
++      animationType="slide"
++      presentationStyle="pageSheet"
++      statusBarTranslucent
++      onRequestClose={onClose}
++    >
++      <View style={[styles.sheet, { backgroundColor: colors.background, paddingTop: topPad }]}>
+         <View style={[styles.sheetHeader, { borderBottomColor: colors.borderSubtle }]}>
+           <Text style={[styles.sheetTitle, { color: colors.onSurface }]}>Pick a business</Text>
+           <Pressable onPress={onClose} style={[styles.doneBtn, { backgroundColor: colors.primaryContainer }]}>
+@@ -192,7 +203,19 @@ function BusinessPickerModal({
+         {!!error && <Text style={[styles.error, { color: colors.error }]}>{error}</Text>}
+ 
+         {loading && businesses.length === 0 ? (
+-          <ActivityIndicator color={colors.primaryContainer} style={{ marginTop: Spacing.xl }} />
++          <View style={{ paddingHorizontal: Spacing.gutter, gap: Spacing.xs }}>
++            {Array.from({ length: 7 }).map((_, i) => (
++              <View
++                key={i}
++                style={[styles.bizRow, { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle }]}
++              >
++                <View style={{ flex: 1, gap: 6 }}>
++                  <Skeleton width={i % 2 === 0 ? '58%' : '44%'} height={14} />
++                  <Skeleton width={i % 2 === 0 ? '36%' : '50%'} height={11} />
++                </View>
++              </View>
++            ))}
++          </View>
+         ) : (
+           <FlatList
+             data={filtered}
+diff --git a/components/enforcement/ui.tsx b/components/enforcement/ui.tsx
+index 86870e5..5b4fd66 100644
+--- a/components/enforcement/ui.tsx
++++ b/components/enforcement/ui.tsx
+@@ -178,7 +178,12 @@ export function FilterChips<K extends string>({
+ }) {
+   const { colors } = useTheme();
+   return (
+-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
++    <ScrollView
++      horizontal
++      showsHorizontalScrollIndicator={false}
++      style={styles.chipScroll}
++      contentContainerStyle={styles.chipRow}
++    >
+       {options.map((o) => {
+         const active = value === o.key;
+         return (
+@@ -635,6 +640,9 @@ const styles = StyleSheet.create({
+   },
+   searchInput: { flex: 1, fontFamily: FontFamily.body, fontSize: 13, height: '100%' },
+ 
++  // A horizontal ScrollView defaults to flexGrow:1, so beside a short / empty
++  // list it soaks up the free height and the pills balloon. Never grow.
++  chipScroll: { flexGrow: 0 },
+   chipRow: { gap: 8, paddingHorizontal: Spacing.gutter },
+   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+   chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1 },
+diff --git a/components/notifications/UserPickerModal.tsx b/components/notifications/UserPickerModal.tsx
+index 1ff6221..15da10d 100644
+--- a/components/notifications/UserPickerModal.tsx
++++ b/components/notifications/UserPickerModal.tsx
+@@ -17,10 +17,11 @@
+ import { Ionicons } from '@expo/vector-icons';
+ import React, { useMemo, useState } from 'react';
+ import {
+-  ActivityIndicator,
+   FlatList,
+   Modal,
++  Platform,
+   Pressable,
++  StatusBar,
+   StyleSheet,
+   Text,
+   TextInput,
+@@ -28,6 +29,7 @@ import {
+ } from 'react-native';
+ import { useSafeAreaInsets } from 'react-native-safe-area-context';
+ 
++import { Skeleton } from '@/components/Skeleton';
+ import { FontFamily, Radius, Spacing } from '@/constants/theme';
+ import { useTheme } from '@/context/ThemeContext';
+ import { useAdminUsers } from '@/hooks/useAdminUsers';
+@@ -47,6 +49,11 @@ export function UserPickerModal({
+   const { allUsers, totalCount, loading, loadingMore, error, hasMore, loadMore } = useAdminUsers();
+   const [query, setQuery] = useState('');
+ 
++  // On Android the modal is its own window drawn edge-to-edge, so without
++  // this the header sits UNDER the status bar. (iOS's pageSheet already
++  // starts below it.)
++  const topPad = Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 0) : 0;
++
+   const filtered = useMemo(() => {
+     const q = query.trim().toLowerCase();
+     if (!q) return allUsers;
+@@ -59,8 +66,14 @@ export function UserPickerModal({
+   }, [allUsers, query]);
+ 
+   return (
+-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+-      <View style={[styles.sheet, { backgroundColor: colors.background }]}>
++    <Modal
++      visible
++      animationType="slide"
++      presentationStyle="pageSheet"
++      statusBarTranslucent
++      onRequestClose={onClose}
++    >
++      <View style={[styles.sheet, { backgroundColor: colors.background, paddingTop: topPad }]}>
+         <View style={[styles.header, { borderBottomColor: colors.borderSubtle }]}>
+           <Text style={[styles.title, { color: colors.onSurface }]}>Pick users</Text>
+           <Pressable onPress={onClose} style={[styles.doneBtn, { backgroundColor: colors.primaryContainer }]}>
+@@ -91,7 +104,7 @@ export function UserPickerModal({
+         {!!error && <Text style={[styles.error, { color: colors.error }]}>{error}</Text>}
+ 
+         {loading && allUsers.length === 0 ? (
+-          <ActivityIndicator color={colors.primaryContainer} style={{ marginTop: Spacing.xl }} />
++          <UserRowsSkeleton count={8} />
+         ) : (
+           <FlatList
+             data={filtered}
+@@ -110,7 +123,7 @@ export function UserPickerModal({
+             }
+             ListFooterComponent={
+               <>
+-                {loadingMore && <ActivityIndicator color={colors.primaryContainer} style={{ paddingVertical: Spacing.md }} />}
++                {loadingMore && <UserRowsSkeleton count={2} />}
+                 {allUsers.length > 0 && (
+                   <Text style={[styles.footer, { color: colors.onSurfaceVariant }]}>
+                     {allUsers.length} of {totalCount} loaded
+@@ -157,6 +170,28 @@ export function UserPickerModal({
+   );
+ }
+ 
++/** Placeholder rows shaped like the real ones (checkbox, name line, id line)
++ *  while the first page — or the next page — is still loading. */
++function UserRowsSkeleton({ count }: { count: number }) {
++  const { colors } = useTheme();
++  return (
++    <View style={[styles.skeletonWrap, { gap: Spacing.xs }]}>
++      {Array.from({ length: count }).map((_, i) => (
++        <View
++          key={i}
++          style={[styles.row, { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle }]}
++        >
++          <Skeleton width={22} height={22} borderRadius={6} />
++          <View style={styles.rowMain}>
++            <Skeleton width={i % 2 === 0 ? '62%' : '48%'} height={14} />
++            <Skeleton width={i % 2 === 0 ? '34%' : '40%'} height={11} />
++          </View>
++        </View>
++      ))}
++    </View>
++  );
++}
++
+ const styles = StyleSheet.create({
+   sheet: { flex: 1 },
+   header: {
+@@ -174,6 +209,7 @@ const styles = StyleSheet.create({
+   searchInput: { flex: 1, fontFamily: FontFamily.body, fontSize: 13, height: '100%' },
+   error: { marginHorizontal: Spacing.gutter, marginBottom: Spacing.xs, fontFamily: FontFamily.body, fontSize: 12 },
+   listContent: { paddingHorizontal: Spacing.gutter },
++  skeletonWrap: { paddingHorizontal: Spacing.gutter, paddingVertical: Spacing.xs },
+   empty: { fontFamily: FontFamily.body, fontSize: 13, textAlign: 'center', marginTop: Spacing.lg },
+   footer: { fontFamily: FontFamily.mono, fontSize: 10, textAlign: 'center', paddingVertical: Spacing.sm, letterSpacing: 0.5 },
+   row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, borderWidth: 1, borderRadius: Radius.md, padding: Spacing.sm },
+diff --git a/types/enforcement.ts b/types/enforcement.ts
+index aab37b9..203fcb3 100644
+--- a/types/enforcement.ts
++++ b/types/enforcement.ts
+@@ -32,6 +32,22 @@
+ /** A related object the backend may send either as a bare id or expanded. */
+ export type RelatedRef = number | string | { id: number | string; [key: string]: unknown };
+ 
++/**
++ * A fixed target for an issue form opened from somewhere that already knows
++ * who it's about (the user detail screen). The form then hides its user /
++ * profile / business pickers and applies to exactly this.
++ */
++export interface EnforcementTarget {
++  userId: number;
++  /** The profile (role) the action applies to, e.g. "driver". Omit for a
++   *  whole-account action (identity bans). */
++  role?: string;
++  /** The business that profile belongs to, when it has one. */
++  businessId?: number;
++  /** Shown at the top of the popup, e.g. "Driver · ada@example.com". */
++  label: string;
++}
++
+ // ── penalties ───────────────────────────────────────────────────────────────
+ 
+ export interface Penalty {

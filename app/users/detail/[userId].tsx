@@ -26,6 +26,18 @@
  * no spinner flash) and records the change in utils/userStatusOverrides so
  * the Users tab list reflects it immediately.
  *
+ * ── Enforcement (REAL, wired) ──
+ * From here an admin can act on exactly what they're looking at:
+ *   - identity card  → "Ban Account": an identity ban on the WHOLE account
+ *                      (POST /api/admin/identity-bans/, user_ids: [this user])
+ *   - each profile   → "Penalty" and "Suspend", scoped to THAT profile
+ *                      (POST /api/admin/penalties/ and /api/admin/suspensions/
+ *                      with scope "profile" and the profile's role). The
+ *                      forms (components/enforcement/IssueModals) open locked
+ *                      to this user / profile, so there's nothing to pick.
+ * The driver / business "Suspend" stubs that used to sit here were replaced
+ * by the real profile suspension. After issuing, the screen reloads quietly.
+ *
  * All other actions are console.log stubs — their endpoints aren't wired yet.
  */
 
@@ -34,13 +46,21 @@ import { ScrollView, View, Text, Pressable, ActivityIndicator, StyleSheet } from
 import { useLocalSearchParams, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
+import {
+  IssueIdentityBanModal,
+  IssuePenaltyModal,
+  IssueSuspensionModal,
+} from '@/components/enforcement/IssueModals';
 import ScreenWrapper from '@/components/ScreenWrapper';
+import { Toast } from '@/components/support/Toast';
 import { StatusReasonNote } from '@/components/users/StatusReasonNote';
 import { ResetPasswordModal, UserStatusModal } from '@/components/users/UserActionModals';
 import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { Spacing, Radius, FontFamily } from '@/constants/theme';
+import { useToast } from '@/hooks/useToast';
 import { fetchUserDetail, UserDetailApiError } from '@/services/userDetailApi';
+import { EnforcementTarget } from '@/types/enforcement';
 import { UserDetailResponse } from '@/types/userDetail';
 import { normalizeRole, ROLE_LABEL, NormalizedRole } from '@/utils/roles';
 import { setUserActiveOverride } from '@/utils/userStatusOverrides';
@@ -55,11 +75,22 @@ export default function UserDetailScreen() {
   const [error, setError] = useState<string | null>(null);
   const [resetVisible, setResetVisible] = useState(false);
   const [statusVisible, setStatusVisible] = useState(false);
+  const { show, toastProps } = useToast();
+  // Enforcement popups. The target is kept after close so the popup's
+  // content doesn't change while it fades out.
+  const [penaltyOpen, setPenaltyOpen] = useState(false);
+  const [suspendOpen, setSuspendOpen] = useState(false);
+  const [banOpen, setBanOpen] = useState(false);
+  const [target, setTarget] = useState<EnforcementTarget | undefined>(undefined);
 
-  const load = useCallback(async () => {
+  /** `silent` refreshes in the background — no spinner, and a failure keeps
+   *  the screen as it is instead of replacing it with the error state. */
+  const load = useCallback(async (silent = false) => {
     if (!userId || !tokens?.accessToken) return;
-    setLoading(true);
-    setError(null);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const result = await fetchUserDetail(userId, tokens.accessToken);
       // Diagnostic: if the backend ever returns the status reason on this
@@ -68,10 +99,12 @@ export default function UserDetailScreen() {
       console.log('👤 [UserDetail] 🔎 user keys:', Object.keys(result.user));
       setDetail(result);
     } catch (err) {
-      const message = err instanceof UserDetailApiError ? err.message : 'Failed to load user';
-      setError(message);
+      if (!silent) {
+        const message = err instanceof UserDetailApiError ? err.message : 'Failed to load user';
+        setError(message);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [userId, tokens]);
 
@@ -109,7 +142,7 @@ export default function UserDetailScreen() {
           <Text style={{ color: colors.error, textAlign: 'center', marginBottom: Spacing.md }}>
             {error ?? 'User not found'}
           </Text>
-          <Pressable onPress={load} style={[styles.retryBtn, { backgroundColor: colors.primaryContainer }]}>
+          <Pressable onPress={() => load()} style={[styles.retryBtn, { backgroundColor: colors.primaryContainer }]}>
             <Text style={{ color: colors.onPrimaryContainer, fontFamily: FontFamily.body, fontWeight: '700' }}>
               Retry
             </Text>
@@ -122,6 +155,27 @@ export default function UserDetailScreen() {
   const { user, profiles } = detail;
   const normalizedRoles = user.roles.map((r) => normalizeRole(r) as NormalizedRole);
   const userLabel = user.email ?? user.phone_number ?? `User #${user.id}`;
+
+  // ── enforcement launchers ──────────────────────────────────────────────
+  // Profile actions carry the profile's role (spelled like the profiles keys:
+  // customer / driver / business_admin / business_staff) and, for the two
+  // business-side profiles, the business it belongs to.
+  const openProfileAction = (kind: 'penalty' | 'suspension', role: NormalizedRole, businessId?: number) => {
+    setTarget({ userId: user.id, role, businessId, label: `${ROLE_LABEL[role]} · ${userLabel}` });
+    if (kind === 'penalty') setPenaltyOpen(true);
+    else setSuspendOpen(true);
+  };
+  const openBan = () => {
+    setTarget({ userId: user.id, label: `Whole account · ${userLabel}` });
+    setBanOpen(true);
+  };
+  const afterIssued = (message: string) => {
+    setPenaltyOpen(false);
+    setSuspendOpen(false);
+    setBanOpen(false);
+    show(message);
+    load(true);
+  };
 
   return (
     <ScreenWrapper>
@@ -163,6 +217,13 @@ export default function UserDetailScreen() {
               colors={colors}
               onPress={() => setStatusVisible(true)}
             />
+            <ActionButton
+              label="Ban Account"
+              icon="ban-outline"
+              accent="error"
+              colors={colors}
+              onPress={openBan}
+            />
           </ActionRow>
         </View>
 
@@ -184,6 +245,8 @@ export default function UserDetailScreen() {
               <ActionButton label="Refund" icon="cash-outline" colors={colors} onPress={() => runAction('refund', 'customer')} />
               <ActionButton label="Credit Wallet" icon="wallet-outline" accent="lava" colors={colors} onPress={() => runAction('credit_wallet', 'customer')} />
               <ActionButton label="Issue Coupon" icon="pricetag-outline" accent="lava" colors={colors} onPress={() => runAction('issue_coupon', 'customer')} />
+              <ActionButton label="Penalty" icon="alert-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('penalty', 'customer')} />
+              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('suspension', 'customer')} />
             </ActionRow>
           </ProfileSection>
         )}
@@ -218,7 +281,8 @@ export default function UserDetailScreen() {
             />
             <ActionRow colors={colors}>
               <ActionButton label="Approve" icon="checkmark-circle-outline" colors={colors} onPress={() => runAction('approve', 'driver')} />
-              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => runAction('suspend', 'driver')} />
+              <ActionButton label="Penalty" icon="alert-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('penalty', 'driver')} />
+              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('suspension', 'driver')} />
               <ActionButton label="Block" icon="close-circle-outline" accent="error" colors={colors} onPress={() => runAction('block', 'driver')} />
               <ActionButton label="Verify Documents" icon="document-text-outline" colors={colors} onPress={() => runAction('verify_documents', 'driver')} />
               <ActionButton label="Assign Delivery" icon="navigate-outline" accent="lava" colors={colors} onPress={() => runAction('assign_delivery', 'driver')} />
@@ -237,7 +301,8 @@ export default function UserDetailScreen() {
             <InfoRow label="Contact phone" value={detail.business.phone_number} colors={colors} />
             <ActionRow colors={colors}>
               <ActionButton label="Approve" icon="checkmark-circle-outline" colors={colors} onPress={() => runAction('approve', 'business')} />
-              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => runAction('suspend', 'business')} />
+              <ActionButton label="Penalty" icon="alert-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('penalty', 'business_admin', detail.business?.id)} />
+              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('suspension', 'business_admin', detail.business?.id)} />
               <ActionButton label="Feature" icon="star-outline" accent="lava" colors={colors} onPress={() => runAction('feature', 'business')} />
               <ActionButton label="Edit Commission" icon="pricetag-outline" colors={colors} onPress={() => runAction('edit_commission', 'business')} />
               <ActionButton label="Add Promotion" icon="megaphone-outline" accent="lava" colors={colors} onPress={() => runAction('add_promotion', 'business')} />
@@ -260,6 +325,8 @@ export default function UserDetailScreen() {
             <ActionRow colors={colors}>
               <ActionButton label="Revoke Device" icon="phone-portrait-outline" accent="error" colors={colors} onPress={() => runAction('revoke_device', 'business_staff')} />
               <ActionButton label="Deactivate Staff" icon="person-remove-outline" accent="error" colors={colors} onPress={() => runAction('deactivate_staff', 'business_staff')} />
+              <ActionButton label="Penalty" icon="alert-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('penalty', 'business_staff', detail.business_staff?.branch?.business)} />
+              <ActionButton label="Suspend" icon="pause-circle-outline" accent="error" colors={colors} onPress={() => openProfileAction('suspension', 'business_staff', detail.business_staff?.branch?.business)} />
             </ActionRow>
           </ProfileSection>
         )}
@@ -291,6 +358,27 @@ export default function UserDetailScreen() {
         onClose={() => setStatusVisible(false)}
         onChanged={handleStatusChanged}
       />
+
+      <IssuePenaltyModal
+        visible={penaltyOpen}
+        target={target}
+        onClose={() => setPenaltyOpen(false)}
+        onIssued={() => afterIssued('Penalty issued')}
+      />
+      <IssueSuspensionModal
+        visible={suspendOpen}
+        target={target}
+        onClose={() => setSuspendOpen(false)}
+        onIssued={() => afterIssued('Suspension issued')}
+      />
+      <IssueIdentityBanModal
+        visible={banOpen}
+        target={target}
+        onClose={() => setBanOpen(false)}
+        onIssued={() => afterIssued('Account banned')}
+      />
+
+      <Toast {...toastProps} />
     </ScreenWrapper>
   );
 }

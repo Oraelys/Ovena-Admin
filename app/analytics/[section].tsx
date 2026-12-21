@@ -293,6 +293,7 @@ export default function AnalyticsSectionScreen() {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0 }}
           contentContainerStyle={styles.chipRow}
         >
           {PERIOD_CHOICES.map((p) => (
@@ -316,6 +317,7 @@ export default function AnalyticsSectionScreen() {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0 }}
           contentContainerStyle={styles.chipRow}
         >
           <Text style={[styles.chipLabel, { color: colors.onSurfaceVariant }]}>
@@ -336,6 +338,7 @@ export default function AnalyticsSectionScreen() {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0 }}
           contentContainerStyle={styles.chipRow}
         >
           <Text style={[styles.chipLabel, { color: colors.onSurfaceVariant }]}>

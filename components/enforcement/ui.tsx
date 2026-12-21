@@ -178,7 +178,12 @@ export function FilterChips<K extends string>({
 }) {
   const { colors } = useTheme();
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={styles.chipScroll}
+      contentContainerStyle={styles.chipRow}
+    >
       {options.map((o) => {
         const active = value === o.key;
         return (
@@ -635,6 +640,9 @@ const styles = StyleSheet.create({
   },
   searchInput: { flex: 1, fontFamily: FontFamily.body, fontSize: 13, height: '100%' },
 
+  // A horizontal ScrollView defaults to flexGrow:1, so beside a short / empty
+  // list it soaks up the free height and the pills balloon. Never grow.
+  chipScroll: { flexGrow: 0 },
   chipRow: { gap: 8, paddingHorizontal: Spacing.gutter },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1 },

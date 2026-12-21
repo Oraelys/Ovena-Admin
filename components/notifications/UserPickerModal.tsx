@@ -17,10 +17,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Modal,
+  Platform,
   Pressable,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -28,6 +29,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Skeleton } from '@/components/Skeleton';
 import { FontFamily, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/context/ThemeContext';
 import { useAdminUsers } from '@/hooks/useAdminUsers';
@@ -47,6 +49,11 @@ export function UserPickerModal({
   const { allUsers, totalCount, loading, loadingMore, error, hasMore, loadMore } = useAdminUsers();
   const [query, setQuery] = useState('');
 
+  // On Android the modal is its own window drawn edge-to-edge, so without
+  // this the header sits UNDER the status bar. (iOS's pageSheet already
+  // starts below it.)
+  const topPad = Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 0) : 0;
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return allUsers;
@@ -59,8 +66,14 @@ export function UserPickerModal({
   }, [allUsers, query]);
 
   return (
-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View style={[styles.sheet, { backgroundColor: colors.background }]}>
+    <Modal
+      visible
+      animationType="slide"
+      presentationStyle="pageSheet"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={[styles.sheet, { backgroundColor: colors.background, paddingTop: topPad }]}>
         <View style={[styles.header, { borderBottomColor: colors.borderSubtle }]}>
           <Text style={[styles.title, { color: colors.onSurface }]}>Pick users</Text>
           <Pressable onPress={onClose} style={[styles.doneBtn, { backgroundColor: colors.primaryContainer }]}>
@@ -91,7 +104,7 @@ export function UserPickerModal({
         {!!error && <Text style={[styles.error, { color: colors.error }]}>{error}</Text>}
 
         {loading && allUsers.length === 0 ? (
-          <ActivityIndicator color={colors.primaryContainer} style={{ marginTop: Spacing.xl }} />
+          <UserRowsSkeleton count={8} />
         ) : (
           <FlatList
             data={filtered}
@@ -110,7 +123,7 @@ export function UserPickerModal({
             }
             ListFooterComponent={
               <>
-                {loadingMore && <ActivityIndicator color={colors.primaryContainer} style={{ paddingVertical: Spacing.md }} />}
+                {loadingMore && <UserRowsSkeleton count={2} />}
                 {allUsers.length > 0 && (
                   <Text style={[styles.footer, { color: colors.onSurfaceVariant }]}>
                     {allUsers.length} of {totalCount} loaded
@@ -157,6 +170,28 @@ export function UserPickerModal({
   );
 }
 
+/** Placeholder rows shaped like the real ones (checkbox, name line, id line)
+ *  while the first page — or the next page — is still loading. */
+function UserRowsSkeleton({ count }: { count: number }) {
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.skeletonWrap, { gap: Spacing.xs }]}>
+      {Array.from({ length: count }).map((_, i) => (
+        <View
+          key={i}
+          style={[styles.row, { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle }]}
+        >
+          <Skeleton width={22} height={22} borderRadius={6} />
+          <View style={styles.rowMain}>
+            <Skeleton width={i % 2 === 0 ? '62%' : '48%'} height={14} />
+            <Skeleton width={i % 2 === 0 ? '34%' : '40%'} height={11} />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   sheet: { flex: 1 },
   header: {
@@ -174,6 +209,7 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, fontFamily: FontFamily.body, fontSize: 13, height: '100%' },
   error: { marginHorizontal: Spacing.gutter, marginBottom: Spacing.xs, fontFamily: FontFamily.body, fontSize: 12 },
   listContent: { paddingHorizontal: Spacing.gutter },
+  skeletonWrap: { paddingHorizontal: Spacing.gutter, paddingVertical: Spacing.xs },
   empty: { fontFamily: FontFamily.body, fontSize: 13, textAlign: 'center', marginTop: Spacing.lg },
   footer: { fontFamily: FontFamily.mono, fontSize: 10, textAlign: 'center', paddingVertical: Spacing.sm, letterSpacing: 0.5 },
   row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, borderWidth: 1, borderRadius: Radius.md, padding: Spacing.sm },
