@@ -15,16 +15,16 @@
  *    always surfaces errors.
  */
 
-import { useCallback, useRef, useState } from 'react';
-import { useFocusEffect } from 'expo-router';
-import { useAuth } from '@/context/AuthContext';
-import { fetchDashboardStats, AppDataApiError } from '@/services/appDataApi';
-import { AdminDashboardStats } from '@/types/dashboardStats';
+import { useAuth } from "@/context/AuthContext";
+import { AppDataApiError, fetchDashboardStats } from "@/services/appDataApi";
+import { AdminDashboardStats } from "@/types/dashboardStats";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useRef, useState } from "react";
 
-const LOG_TAG = '[useDashboardStats]';
+const LOG_TAG = "[useDashboardStats]";
 const POLL_INTERVAL_MS = 30_000;
 
-type FetchMode = 'auto' | 'manual';
+type FetchMode = "auto" | "manual";
 
 export function useDashboardStats() {
   const { tokens } = useAuth();
@@ -41,7 +41,7 @@ export function useDashboardStats() {
     async (mode: FetchMode) => {
       if (!tokens?.accessToken || inFlightRef.current) return;
       inFlightRef.current = true;
-      if (mode === 'manual') setRefreshing(true);
+      if (mode === "manual") setRefreshing(true);
 
       try {
         const data = await fetchDashboardStats(tokens.accessToken);
@@ -50,9 +50,14 @@ export function useDashboardStats() {
         setError(null);
       } catch (err) {
         const message =
-          err instanceof AppDataApiError ? err.message : 'Failed to load dashboard stats';
-        if (mode === 'auto' && hasDataRef.current) {
-          console.warn(`${LOG_TAG} ⚠️ Background poll failed (ignored):`, message);
+          err instanceof AppDataApiError
+            ? err.message
+            : "Failed to load dashboard stats";
+        if (mode === "auto" && hasDataRef.current) {
+          console.warn(
+            `${LOG_TAG} ⚠️ Background poll failed (ignored):`,
+            message,
+          );
         } else {
           console.error(`${LOG_TAG} ❌`, message);
           setError(message);
@@ -60,7 +65,7 @@ export function useDashboardStats() {
       } finally {
         inFlightRef.current = false;
         setLoading(false);
-        if (mode === 'manual') setRefreshing(false);
+        if (mode === "manual") setRefreshing(false);
       }
     },
     [tokens?.accessToken],
@@ -68,13 +73,13 @@ export function useDashboardStats() {
 
   useFocusEffect(
     useCallback(() => {
-      fetchStats('auto');
-      const id = setInterval(() => fetchStats('auto'), POLL_INTERVAL_MS);
+      fetchStats("auto");
+      const id = setInterval(() => fetchStats("auto"), POLL_INTERVAL_MS);
       return () => clearInterval(id);
     }, [fetchStats]),
   );
 
-  const refresh = useCallback(() => fetchStats('manual'), [fetchStats]);
+  const refresh = useCallback(() => fetchStats("manual"), [fetchStats]);
 
   return { stats, loading, refreshing, error, refresh };
 }

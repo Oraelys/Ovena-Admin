@@ -113,8 +113,6 @@ async function getJSON<T>(endpoint: string, accessToken: string): Promise<T> {
   return data as T;
 }
 
-
-
 export async function fetchAllAppData(
   accessToken: string,
 ): Promise<AllAppData> {
@@ -483,3 +481,6 @@ export function clearAdminAccountsCache() {
   adminsInflight = null;
   AsyncStorage.removeItem(ADMINS_CACHE_KEY).catch(() => {});
 }
+
+export { AppDataApiError };
+
