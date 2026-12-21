@@ -50,7 +50,7 @@ export function useDashboardStats() {
         setError(null);
       } catch (err) {
         const message =
-          err instanceof AppDataApiError
+          err instanceof AppDataApiError || err instanceof Error
             ? err.message
             : "Failed to load dashboard stats";
         if (mode === "auto" && hasDataRef.current) {

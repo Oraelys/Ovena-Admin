@@ -1,12 +1,13 @@
 /**
  * app/(tabs)/users.tsx
  *
- * Users tab — now a HUB, not a list. Four destinations, in this order:
+ * Users tab — now a HUB, not a list. Five destinations, in this order:
  *
  *   01  Support Hub         → /users/support
  *   02  All Users           → /users/list       (the old Users tab list, moved)
  *   03  Businesses          → /users/businesses (every restaurant; tap one for its page)
  *   04  Driver Management   → /users/drivers    (document review + approvals)
+ *   05  Penalties & Bans    → /users/enforcement (penalties, suspensions, identity bans, appeals)
  *
  * Design: a numbered editorial index instead of the Ops tab's stack of
  * icon cards — big faded numerals, hairline rules, and one loud element:
@@ -62,7 +63,7 @@ export default function UsersHubScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
       >
         <Text style={[styles.intro, { color: colors.onSurfaceVariant }]}>
-          People, support conversations and rider approvals.
+          People, support conversations, rider approvals and enforcement.
         </Text>
 
         <View style={[styles.list, { borderBottomColor: colors.borderSubtle }]}>
@@ -130,6 +131,16 @@ export default function UsersHubScreen() {
             />
           </View>
         )}
+
+        <View style={[styles.list, { borderBottomColor: colors.borderSubtle, marginTop: Spacing.lg }]}>
+          <IndexRow
+            number="05"
+            title="Penalties & Bans"
+            subtitle="Penalties, suspensions, identity bans and appeals"
+            onPress={() => router.push('/users/enforcement' as any)}
+            colors={colors}
+          />
+        </View>
       </ScrollView>
     </ScreenWrapper>
   );

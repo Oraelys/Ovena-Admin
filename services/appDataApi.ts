@@ -43,6 +43,15 @@ import {
 } from "../types/appData";
 import { ManagedBusiness } from "../types/businessManagement";
 import { AdminDashboardStats } from "../types/dashboardStats";
+import {
+  Appeal,
+  AppealFilters,
+  BanCluster,
+  Penalty,
+  PenaltyFilters,
+  Suspension,
+  SuspensionFilters,
+} from "../types/enforcement";
 import { DriverDocument, ManagedDriver } from "../types/driverManagement";
 import { FinanceDashboard } from "../types/finance";
 import { normalizeRole } from "../utils/roles";
@@ -480,6 +489,183 @@ export function clearAdminAccountsCache() {
   adminsCache = null;
   adminsInflight = null;
   AsyncStorage.removeItem(ADMINS_CACHE_KEY).catch(() => {});
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// ENFORCEMENT READS (Users hub → 05)
+//
+//   GET /api/admin/penalties/       ?user_id= ?role= ?is_active=
+//   GET /api/admin/suspensions/     ?user_id= ?business_id= ?scope= ?active=true
+//   GET /api/admin/identity-bans/   BanClusters + linked IdentityBans
+//   GET /api/admin/appeals/         ?status=pending
+//
+// ⚠️ The row shapes (and whether these endpoints paginate at all) are NOT
+// confirmed. fetchEnforcementRows() therefore accepts a bare array, a
+// DRF { count, next, results } page, or { results: { data } } / { data } (the
+// support tickets endpoint nests like that), and follows `next` until it's
+// null (capped). The raw first page is logged for every endpoint so the real
+// shapes can be read straight off Metro; appeals are logged IN FULL.
+//
+// The writes (issue / void / lift / review) are in actionsApi.ts.
+// ════════════════════════════════════════════════════════════════════════════
+
+const ENFORCEMENT_MAX_PAGES = 20;
+
+type QueryValue = string | number | boolean | undefined;
+
+function buildQuery(params?: Record<string, QueryValue>): string {
+  if (!params) return "";
+  const parts = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== "")
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  return parts.length ? `?${parts.join("&")}` : "";
+}
+
+/** DRF's absolute `next` can come back as http:// behind a proxy — keep only
+ *  the path + query and re-use our own BASE_URL. */
+function nextToPath(next: string): string {
+  try {
+    const u = new URL(next);
+    return `${u.pathname}${u.search}`;
+  } catch {
+    return next;
+  }
+}
+
+function pickRows<T>(data: any): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (Array.isArray(data?.results)) return data.results as T[];
+  if (Array.isArray(data?.results?.data)) return data.results.data as T[];
+  if (Array.isArray(data?.data)) return data.data as T[];
+  return [];
+}
+
+async function fetchEnforcementRows<T>(
+  basePath: string,
+  accessToken: string,
+  params: Record<string, QueryValue> | undefined,
+  label: string,
+  logMode: "sample" | "keys" | "full" = "sample",
+): Promise<T[]> {
+  let endpoint = `${basePath}${buildQuery(params)}`;
+  const rows: T[] = [];
+
+  for (let page = 1; page <= ENFORCEMENT_MAX_PAGES; page++) {
+    console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+    const data = await getJSON<any>(endpoint, accessToken);
+    const pageRows = pickRows<T>(data);
+
+    if (page === 1) {
+      const topLevel = Array.isArray(data) ? "(bare array)" : Object.keys(data ?? {});
+      if (logMode === "full") {
+        console.log(
+          `${LOG_TAG} ${label} — ⚠️ UNVERIFIED SHAPE, full body (page 1):`,
+          JSON.stringify(data, null, 2),
+        );
+      } else if (logMode === "keys") {
+        // Values are deliberately NOT logged (identifiers = PII).
+        console.log(
+          `${LOG_TAG} ${label} — ⚠️ UNVERIFIED SHAPE, top-level keys:`,
+          topLevel,
+          "| first row KEYS (values redacted):",
+          pageRows[0] && typeof pageRows[0] === "object"
+            ? Object.keys(pageRows[0] as object)
+            : null,
+        );
+      } else {
+        console.log(
+          `${LOG_TAG} ${label} — ⚠️ UNVERIFIED SHAPE, top-level keys:`,
+          topLevel,
+          "| first row:",
+          JSON.stringify(pageRows[0] ?? null, null, 2),
+        );
+      }
+      if (pageRows.length === 0 && !Array.isArray(data)) {
+        console.warn(
+          `${LOG_TAG} ⚠️ ${label}: no rows found in the response — check the shape of the body`,
+        );
+      }
+    } else if (logMode === "full") {
+      console.log(
+        `${LOG_TAG} ${label} — full body (page ${page}):`,
+        JSON.stringify(data, null, 2),
+      );
+    }
+
+    rows.push(...pageRows);
+    const next: string | null | undefined = Array.isArray(data) ? null : data?.next;
+    if (!next || pageRows.length === 0) break;
+    endpoint = nextToPath(next);
+  }
+
+  // Overlapping pages can repeat a row — keep the first copy of each id.
+  const seen = new Set<unknown>();
+  const unique = rows.filter((r) => {
+    const id = (r as { id?: unknown }).id;
+    if (id === undefined || id === null) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+
+  console.log(`${LOG_TAG} ✅ ${label}: ${unique.length} row(s)`);
+  return unique;
+}
+
+// ── GET /api/admin/penalties/ ───────────────────────────────────────────────
+export function fetchPenalties(
+  accessToken: string,
+  filters?: PenaltyFilters,
+): Promise<Penalty[]> {
+  return fetchEnforcementRows<Penalty>(
+    "/api/admin/penalties/",
+    accessToken,
+    filters as Record<string, QueryValue> | undefined,
+    "⚖️ penalties",
+  );
+}
+
+// ── GET /api/admin/suspensions/ ─────────────────────────────────────────────
+export function fetchSuspensions(
+  accessToken: string,
+  filters?: SuspensionFilters,
+): Promise<Suspension[]> {
+  return fetchEnforcementRows<Suspension>(
+    "/api/admin/suspensions/",
+    accessToken,
+    filters as Record<string, QueryValue> | undefined,
+    "⛔ suspensions",
+  );
+}
+
+// ── GET /api/admin/identity-bans/ ───────────────────────────────────────────
+// NOT logged with values: the linked IdentityBans carry phones / emails /
+// BVNs / NINs / bank accounts, which shouldn't be dumped to the console. Only
+// the top-level keys and the first cluster's KEYS are logged.
+export function fetchIdentityBans(accessToken: string): Promise<BanCluster[]> {
+  return fetchEnforcementRows<BanCluster>(
+    "/api/admin/identity-bans/",
+    accessToken,
+    undefined,
+    "🚫 identity bans",
+    "keys",
+  );
+}
+
+// ── GET /api/admin/appeals/ ─────────────────────────────────────────────────
+// Body not seen yet → logged IN FULL (every page) so the shape can be read
+// off the console.
+export function fetchAppeals(
+  accessToken: string,
+  filters?: AppealFilters,
+): Promise<Appeal[]> {
+  return fetchEnforcementRows<Appeal>(
+    "/api/admin/appeals/",
+    accessToken,
+    filters as Record<string, QueryValue> | undefined,
+    "📨 appeals",
+    "full",
+  );
 }
 
 export { AppDataApiError };

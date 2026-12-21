@@ -58,6 +58,13 @@ import {
   ReviewDocumentResponse,
 } from "../types/driverManagement";
 import {
+  EnforcementActionResponse,
+  IssueIdentityBanPayload,
+  IssuePenaltyPayload,
+  IssueSuspensionPayload,
+  ReviewAppealPayload,
+} from "../types/enforcement";
+import {
   BusinessCommission,
   CreditWalletPayload,
   CreditWalletResponse,
@@ -1491,3 +1498,301 @@ export async function unregisterDevice(
 
 export { NotificationsActionsApiError };
 
+// ════════════════════════════════════════════════════════════════════════════
+// ENFORCEMENT ACTIONS (Users hub → 05)
+//
+//   POST /api/admin/penalties/                      issue a penalty strike
+//   POST /api/admin/penalties/{penalty_id}/void/    void an active penalty
+//   POST /api/admin/suspensions/                    profile / account / business
+//   POST /api/admin/suspensions/{suspension_id}/lift/
+//   POST /api/admin/identity-bans/                  ban linked accounts + denylist identifiers
+//   POST /api/admin/identity-bans/{cluster_id}/lift/ lifts the cluster, its IdentityBans
+//                                                    and ALL linked suspensions
+//   POST /api/admin/appeals/{appeal_id}/review/     approve / reject
+//
+// The lists are reads → appDataApi.ts. Penalty issue auto-triggers a
+// temporary / permanent suspension at 3 / 6 ACTIVE points on the server, so
+// callers should refresh suspensions after issuing or voiding a penalty.
+//
+// ⚠️ UNVERIFIED: the void / lift endpoints are sent with NO body (the id is
+// in the path), and the appeal-review body — `{ action, void_penalties?,
+// note? }` — is a guess modelled on the other admin action endpoints
+// (`action: "approve" | "reject"`). Only the penalty / suspension /
+// identity-ban CREATE bodies are confirmed. A wrong appeal body comes back as
+// a 400 whose field errors are shown verbatim in the UI (see
+// enforcementErrorMessage), so the right field names are one tap away.
+// ════════════════════════════════════════════════════════════════════════════
+
+class EnforcementActionsApiError extends Error {
+  status: number;
+  endpoint: string;
+  constructor(message: string, status: number, endpoint: string) {
+    super(message);
+    this.status = status;
+    this.endpoint = endpoint;
+    this.name = "EnforcementActionsApiError";
+  }
+}
+
+/** DRF validation errors look like { field: ["msg"] } with no `detail` —
+ *  flatten them so the admin sees WHICH field was rejected. */
+function enforcementErrorMessage(
+  data: any,
+  status: number,
+  endpoint: string,
+): string {
+  if (typeof data?.message === "string" && data.message) return data.message;
+  if (typeof data?.detail === "string" && data.detail) return data.detail;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const lines = Object.entries(data).map(([key, value]) => {
+      const text = Array.isArray(value)
+        ? value.map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(", ")
+        : typeof value === "string"
+          ? value
+          : JSON.stringify(value);
+      return `${key}: ${text}`;
+    });
+    if (lines.length) return lines.join("\n");
+  }
+  return `Request failed (${status}) for ${endpoint}`;
+}
+
+// POST with an optional JSON body. `logBody` is what gets printed for the
+// request — callers pass a redacted summary for anything carrying identifiers
+// (identity bans: BVNs, NINs, bank accounts …), never the raw body.
+async function enforcementRequest<T>(
+  endpoint: string,
+  accessToken: string,
+  body?: Record<string, unknown>,
+  logBody?: unknown,
+): Promise<T> {
+  console.log(
+    `${LOG_TAG} 🌐 POST →`,
+    endpoint,
+    body ? JSON.stringify(logBody ?? body, null, 2) : "(no body)",
+  );
+
+  const res = await fetch(`${BASE_URL}${endpoint}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const rawText = await res.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(
+      `${LOG_TAG} ❌ Non-JSON response body [POST ${endpoint}]:`,
+      rawText.slice(0, 300),
+    );
+    throw new EnforcementActionsApiError(
+      `Server returned a non-JSON response (HTTP ${res.status}) for ${endpoint}.`,
+      res.status,
+      endpoint,
+    );
+  }
+
+  if (!res.ok) {
+    console.error(
+      `${LOG_TAG} ❌ Failed [POST ${endpoint}]:`,
+      JSON.stringify(data, null, 2),
+    );
+    throw new EnforcementActionsApiError(
+      enforcementErrorMessage(data, res.status, endpoint),
+      res.status,
+      endpoint,
+    );
+  }
+
+  return data as T;
+}
+
+/** Drops undefined / empty-string / empty-array fields so optional inputs the
+ *  admin left blank aren't sent as junk the backend might reject. */
+function compact(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  Object.entries(obj).forEach(([k, v]) => {
+    if (v === undefined || v === null || v === "") return;
+    if (Array.isArray(v) && v.length === 0) return;
+    out[k] = v;
+  });
+  return out;
+}
+
+// ── POST /api/admin/penalties/ ──────────────────────────────────────────────
+export async function issuePenalty(
+  payload: IssuePenaltyPayload,
+  accessToken: string,
+): Promise<EnforcementActionResponse> {
+  const data = await enforcementRequest<EnforcementActionResponse>(
+    "/api/admin/penalties/",
+    accessToken,
+    compact({ ...payload }),
+  );
+  console.log(
+    `${LOG_TAG} ✅ Penalty issued — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── POST /api/admin/penalties/{penalty_id}/void/ ────────────────────────────
+export async function voidPenalty(
+  penaltyId: number | string,
+  accessToken: string,
+): Promise<EnforcementActionResponse> {
+  const data = await enforcementRequest<EnforcementActionResponse>(
+    `/api/admin/penalties/${penaltyId}/void/`,
+    accessToken,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Penalty voided [${penaltyId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── POST /api/admin/suspensions/ ────────────────────────────────────────────
+export async function issueSuspension(
+  payload: IssueSuspensionPayload,
+  accessToken: string,
+): Promise<EnforcementActionResponse> {
+  // `role` is "" for account / business scope in the Swagger example, and
+  // `revoke_tokens: false` must still be sent — so only the optional fields
+  // are compacted, not the whole body.
+  const body: Record<string, unknown> = {
+    scope: payload.scope,
+    level: payload.level,
+    role: payload.role ?? "",
+    reason: payload.reason,
+    revoke_tokens: payload.revoke_tokens,
+    ...compact({
+      user_id: payload.user_id,
+      business_id: payload.business_id,
+      restrictions: payload.restrictions,
+      duration_days: payload.duration_days,
+      expires_at: payload.expires_at,
+    }),
+  };
+  const data = await enforcementRequest<EnforcementActionResponse>(
+    "/api/admin/suspensions/",
+    accessToken,
+    body,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Suspension issued — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── POST /api/admin/suspensions/{suspension_id}/lift/ ───────────────────────
+export async function liftSuspension(
+  suspensionId: number | string,
+  accessToken: string,
+): Promise<EnforcementActionResponse> {
+  const data = await enforcementRequest<EnforcementActionResponse>(
+    `/api/admin/suspensions/${suspensionId}/lift/`,
+    accessToken,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Suspension lifted [${suspensionId}] — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+// ── POST /api/admin/identity-bans/ ──────────────────────────────────────────
+// Logs COUNTS only — the body is full of PII (phones, emails, BVNs, NINs,
+// bank accounts, device ids) and the response may echo it back.
+export async function issueIdentityBan(
+  payload: IssueIdentityBanPayload,
+  accessToken: string,
+): Promise<EnforcementActionResponse> {
+  const body: Record<string, unknown> = {
+    reason: payload.reason,
+    level: payload.level,
+    user_ids: payload.user_ids,
+    phones: payload.phones,
+    emails: payload.emails,
+    bvns: payload.bvns,
+    nins: payload.nins,
+    bank_accounts: payload.bank_accounts,
+    device_ids: payload.device_ids,
+    revoke_tokens: payload.revoke_tokens,
+    ...compact({ expires_at: payload.expires_at }),
+  };
+  const summary = {
+    level: payload.level,
+    revoke_tokens: payload.revoke_tokens,
+    expires_at: payload.expires_at ?? null,
+    counts: {
+      user_ids: payload.user_ids.length,
+      phones: payload.phones.length,
+      emails: payload.emails.length,
+      bvns: payload.bvns.length,
+      nins: payload.nins.length,
+      bank_accounts: payload.bank_accounts.length,
+      device_ids: payload.device_ids.length,
+    },
+  };
+  const data = await enforcementRequest<EnforcementActionResponse>(
+    "/api/admin/identity-bans/",
+    accessToken,
+    body,
+    summary,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Identity ban issued — response keys (values redacted):`,
+    Object.keys(data ?? {}),
+  );
+  return data;
+}
+
+// ── POST /api/admin/identity-bans/{cluster_id}/lift/ ────────────────────────
+export async function liftIdentityBan(
+  clusterId: number | string,
+  accessToken: string,
+): Promise<EnforcementActionResponse> {
+  const data = await enforcementRequest<EnforcementActionResponse>(
+    `/api/admin/identity-bans/${clusterId}/lift/`,
+    accessToken,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Ban cluster lifted [${clusterId}] — response keys:`,
+    Object.keys(data ?? {}),
+  );
+  return data;
+}
+
+// ── POST /api/admin/appeals/{appeal_id}/review/ ─────────────────────────────
+export async function reviewAppeal(
+  appealId: number | string,
+  payload: ReviewAppealPayload,
+  accessToken: string,
+): Promise<EnforcementActionResponse> {
+  // ⚠️ UNVERIFIED body — see the header. Change the field names HERE only.
+  const body = compact({
+    action: payload.decision,
+    note: payload.note?.trim(),
+  });
+  if (payload.void_penalties) body.void_penalties = true;
+
+  const data = await enforcementRequest<EnforcementActionResponse>(
+    `/api/admin/appeals/${appealId}/review/`,
+    accessToken,
+    body,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Appeal ${appealId} reviewed (${payload.decision}) — ⚠️ UNVERIFIED SHAPE:`,
+    JSON.stringify(data, null, 2),
+  );
+  return data;
+}
+
+export { EnforcementActionsApiError };
