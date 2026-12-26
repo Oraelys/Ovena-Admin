@@ -1,0 +1,1823 @@
+diff --git a/app/(tabs)/index.tsx b/app/(tabs)/index.tsx
+index a8de42b..8f1f606 100644
+--- a/app/(tabs)/index.tsx
++++ b/app/(tabs)/index.tsx
+@@ -48,6 +48,7 @@ import { LiveLogistics, LogisticsItem } from "@/components/home/LiveLogistics";
+ import { PanicProtocol } from "@/components/home/PanicProtocol";
+ import { FontFamily, Radius, Spacing } from "@/constants/theme";
+ import { useAdminOrdersWS } from "@/context/AdminOrdersWebSocketContext";
++import { useAuth } from "@/context/AuthContext";
+ import { useTheme } from "@/context/ThemeContext";
+ import { useDashboardStats } from "@/hooks/useDashboardStats";
+ 
+@@ -80,6 +81,10 @@ const LOGISTICS: LogisticsItem[] = [
+ ];
+ 
+ export default function HomeScreen() {
++  // Same source the Profile page reads. Fallback matches its "Admin" default
++  // (the login fallback profile) when the profile has no name.
++  const { user } = useAuth();
++  const adminName = user?.name?.trim() || "Admin";
+   const { colors } = useTheme();
+   const { dashboard } = useAdminOrdersWS();
+   const {
+@@ -93,8 +98,8 @@ export default function HomeScreen() {
+   return (
+     <ScreenWrapper noPadding>
+       <Header
+-        adminName="Smith"
+-        avatarUri="https://lh3.googleusercontent.com/aida-public/AB6AXuClnpuEkERs3otQ5_fyuuajmhWVukNk_qf5tdVUzM4GwH9X8mXMnQ8Bxf2uX0ISNLp6uMdN7GX7jD_mTMPkF61a2KnsUps7qjJpCzsvFj9xCSAbOIgyb3-jPPfaZ-wuPbvVGB7JZt9Pws3F1d3epAjUUMmYE13YLBraJ35RM1Ptyumlf1EMXVZ9Z89si3LOOnwSKoMn_DuVCCGF6AzPpqqXo5EpUStiKOXh5EIsKtmZPFYMFkBcVsuFCALw4C1mNhJuZQUobrzKQATy"
++        adminName={adminName}
++        avatarUri={user?.avatarUri || undefined}
+         onNotificationPress={() => router.push("/notifications" as any)}
+         onAvatarPress={() => router.push("/profile")}
+       />
+diff --git a/app/(tabs)/stats.tsx b/app/(tabs)/stats.tsx
+index eedb85e..9f8baa7 100644
+--- a/app/(tabs)/stats.tsx
++++ b/app/(tabs)/stats.tsx
+@@ -439,12 +439,12 @@ export default function StatsScreen() {
+             </Text>
+           </View>
+ 
+-          {RESTAURANT_AD_PERFORMANCE.map((r, i) => (
++          {RESTAURANT_AD_PERFORMANCE.slice(0, 3).map((r, i) => (
+             <View
+               key={r.id}
+               style={[
+                 styles.sellerRow,
+-                i < RESTAURANT_AD_PERFORMANCE.length - 1 && {
++                i < Math.min(RESTAURANT_AD_PERFORMANCE.length, 3) - 1 && {
+                   borderBottomWidth: 1,
+                   borderBottomColor: isDark
+                     ? "rgba(255,255,255,0.05)"
+diff --git a/app/analytics/[section].tsx b/app/analytics/[section].tsx
+index e9b9645..2fc11d8 100644
+--- a/app/analytics/[section].tsx
++++ b/app/analytics/[section].tsx
+@@ -7,8 +7,14 @@
+  * Filters:
+  *  - Period chips + calendar        → server-side (refetches)
+  *  - Sort chips (Top* lists)        → server-side `sort_by` (refetches)
+- *  - Category / Status chips, search → client-side over the rows loaded so far
+- *    (scroll to load more; search only sees loaded pages)
++ *  - Search                         → server-side (`search` param, debounced,
++ *                                      reloads from the first page), so rows
++ *                                      beyond the loaded pages are found. The
++ *                                      row text match below is kept as a
++ *                                      safety net: if an endpoint ignores
++ *                                      `search`, the box still narrows what
++ *                                      was loaded (see services/searchConfig.ts)
++ *  - Category / Status chips        → client-side over the rows loaded so far
+  */
+ 
+ import { Ionicons } from "@expo/vector-icons";
+@@ -43,6 +49,8 @@ import ScreenWrapper from "@/components/ScreenWrapper";
+ import { FontFamily, Radius, Spacing } from "@/constants/theme";
+ import { useTheme } from "@/context/ThemeContext";
+ import { useAnalyticsList } from "@/hooks/useAnalyticsData";
++import { useDebouncedValue } from "@/hooks/useDebouncedValue";
++import { SEARCH_DEBOUNCE_MS } from "@/services/searchConfig";
+ import {
+   fetchCampaignPerformance,
+   fetchCouponUsage,
+@@ -214,10 +222,13 @@ export default function AnalyticsSectionScreen() {
+   const [search, setSearch] = useState("");
+   const [pickerOpen, setPickerOpen] = useState(false);
+ 
++  const debouncedSearch = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
++
+   const list = useAnalyticsList<any>({
+-    queryKey: `${section}|${sort ?? ""}|${rangeKey(range)}`,
++    queryKey: `${section}|${sort ?? ""}|${rangeKey(range)}|${debouncedSearch}`,
+     pageSize: 20,
+-    fetchPage: (t, p) => config.fetch(t, range, p, sort),
++    fetchPage: (t, p) =>
++      config.fetch(t, range, { ...p, search: debouncedSearch || undefined }, sort),
+   });
+ 
+   const filterOptions = useMemo(() => {
+@@ -368,7 +379,7 @@ export default function AnalyticsSectionScreen() {
+         />
+         <TextInput
+           style={[styles.searchInput, { color: colors.onSurface }]}
+-          placeholder="Search loaded results…"
++          placeholder="Search…"
+           placeholderTextColor={colors.onSurfaceVariant + "80"}
+           value={search}
+           onChangeText={setSearch}
+diff --git a/app/ops/finance/index.tsx b/app/ops/finance/index.tsx
+index aaef232..50c7038 100644
+--- a/app/ops/finance/index.tsx
++++ b/app/ops/finance/index.tsx
+@@ -36,6 +36,7 @@ import {
+ } from 'react-native';
+ import { Stack } from 'expo-router';
+ 
++import { BusinessIdField, UserIdField } from '@/components/enforcement/pickers';
+ import ScreenWrapper from '@/components/ScreenWrapper';
+ import { Skeleton } from '@/components/Skeleton';
+ import { useTheme } from '@/context/ThemeContext';
+@@ -309,16 +310,7 @@ function CreditWalletCard({ colors, onSuccess }: { colors: Colors; onSuccess: ()
+         Adds money to a customer's wallet, e.g. an apology credit for a delayed order.
+       </Text>
+ 
+-      <LabeledInput label="User ID" colors={colors}>
+-        <TextInput
+-          style={inputStyle(colors)}
+-          placeholder="e.g. 42"
+-          placeholderTextColor={colors.onSurfaceVariant + '80'}
+-          keyboardType="number-pad"
+-          value={userId}
+-          onChangeText={setUserId}
+-        />
+-      </LabeledInput>
++      <UserIdField label="User ID" value={userId} onChange={setUserId} />
+ 
+       <LabeledInput label="Amount (₦)" colors={colors}>
+         <TextInput
+@@ -451,33 +443,35 @@ function CommissionCard({ colors }: { colors: Colors }) {
+         Look up a restaurant, then change the percentage the platform takes on its orders.
+       </Text>
+ 
+-      <LabeledInput label="Business ID" colors={colors}>
+-        <View style={styles.inlineRow}>
+-          <TextInput
+-            style={[inputStyle(colors), { flex: 1 }]}
+-            placeholder="e.g. 8"
+-            placeholderTextColor={colors.onSurfaceVariant + '80'}
+-            keyboardType="number-pad"
+-            value={businessId}
+-            onChangeText={(v) => {
+-              setBusinessId(v);
+-              setLoaded(null); // stale lookup must not stay editable
+-              setSavedMsg(null);
+-            }}
+-          />
+-          <Pressable
+-            onPress={handleLookup}
+-            disabled={lookingUp}
+-            style={[styles.secondaryBtn, { borderColor: colors.borderSubtle, opacity: lookingUp ? 0.5 : 1 }]}
+-          >
+-            {lookingUp ? (
+-              <ActivityIndicator size="small" color={colors.onSurface} />
+-            ) : (
+-              <Text style={[styles.secondaryBtnText, { color: colors.onSurface }]}>Look up</Text>
+-            )}
+-          </Pressable>
+-        </View>
+-      </LabeledInput>
++      <BusinessIdField
++        label="Business ID"
++        value={businessId}
++        onChange={(v) => {
++          setBusinessId(v);
++          setLoaded(null); // stale lookup must not stay editable
++          setSavedMsg(null);
++        }}
++        onPick={(id) => {
++          // Picking from the list is an explicit choice — look it up straight away.
++          setFormError(null);
++          setSavedMsg(null);
++          lookup(id);
++        }}
++      />
++      <Pressable
++        onPress={handleLookup}
++        disabled={lookingUp}
++        style={[
++          styles.secondaryBtn,
++          { borderColor: colors.borderSubtle, opacity: lookingUp ? 0.5 : 1, alignSelf: 'flex-start' },
++        ]}
++      >
++        {lookingUp ? (
++          <ActivityIndicator size="small" color={colors.onSurface} />
++        ) : (
++          <Text style={[styles.secondaryBtnText, { color: colors.onSurface }]}>Look up</Text>
++        )}
++      </Pressable>
+ 
+       {!!loaded && (
+         <>
+diff --git a/app/users/drivers.tsx b/app/users/drivers.tsx
+index bd6623b..bb9b380 100644
+--- a/app/users/drivers.tsx
++++ b/app/users/drivers.tsx
+@@ -64,25 +64,20 @@ export default function DriverManagementScreen() {
+   const [query, setQuery] = useState('');
+   const [selectedId, setSelectedId] = useState<number | null>(null);
+ 
++  // Search is SERVER-SIDE: `query` is sent to the drivers endpoint (debounced
++  // inside the hook), so drivers on pages that were never loaded are found.
+   const {
+     drivers, allDrivers, totalCount, filter, setFilter,
+-    loading, loadingMore, error, hasMore, loadMore, refresh, patchDriver,
+-  } = useDriverManagement();
++    loading, loadingMore, error, hasMore, loadMore, refresh, patchDriver, searchPending,
++  } = useDriverManagement(query);
+   const { stats, refresh: refreshStats } = useDashboardStats();
+ 
+   const pendingDocs = stats?.drivers?.pending_documents;
+   const pendingApps = stats?.drivers?.pending_onboarding_submissions;
+ 
+-  const filtered = useMemo(() => {
+-    const q = query.trim().toLowerCase();
+-    if (!q) return drivers;
+-    return drivers.filter((d) =>
+-      driverName(d).toLowerCase().includes(q) ||
+-      (d.user?.email ?? '').toLowerCase().includes(q) ||
+-      (d.user?.phone_number ?? '').toLowerCase().includes(q) ||
+-      (d.vehicle_number ?? '').toLowerCase().includes(q),
+-    );
+-  }, [drivers, query]);
++  // The text search already ran on the server; the review chips are the only
++  // client-side cut (inside the hook).
++  const filtered = drivers;
+ 
+   const selected = useMemo(
+     () => allDrivers.find((d) => d.id === selectedId) ?? null,
+@@ -111,7 +106,8 @@ export default function DriverManagementScreen() {
+         }
+         onEndReachedThreshold={0.4}
+         onEndReached={() => {
+-          if (!query.trim() && hasMore && !loadingMore) loadMore();
++          // Search results are paged by the server too — keep paging while searching.
++          if (hasMore && !loadingMore) loadMore();
+         }}
+         ListHeaderComponent={
+           <View style={styles.header}>
+@@ -140,7 +136,7 @@ export default function DriverManagementScreen() {
+               <Ionicons name="search-outline" size={18} color={colors.onSurfaceVariant} />
+               <TextInput
+                 style={[styles.searchInput, { color: colors.onSurface }]}
+-                placeholder="Search loaded drivers by name, phone, email or plate..."
++                placeholder="Search drivers by name, phone, email or plate..."
+                 placeholderTextColor={colors.onSurfaceVariant + '80'}
+                 value={query}
+                 onChangeText={setQuery}
+@@ -181,16 +177,16 @@ export default function DriverManagementScreen() {
+             />
+ 
+             {!!error && <Text style={{ color: colors.error }}>{error}</Text>}
+-            {loading && allDrivers.length === 0 && (
++            {(loading || searchPending) && allDrivers.length === 0 && (
+               <ActivityIndicator color={colors.primaryContainer} style={{ paddingVertical: Spacing.xl }} />
+             )}
+           </View>
+         }
+         ListEmptyComponent={
+-          !loading ? (
++          !loading && !searchPending ? (
+             <Text style={[styles.empty, { color: colors.onSurfaceVariant }]}>
+               {query.trim()
+-                ? 'No loaded drivers match your search.'
++                ? 'No drivers match your search.'
+                 : filter !== 'all'
+                   ? hasMore || loadingMore
+                     ? `No "${filterLabel}" drivers in the pages loaded so far.`
+@@ -202,10 +198,10 @@ export default function DriverManagementScreen() {
+         ListFooterComponent={
+           <>
+             {loadingMore && <ActivityIndicator color={colors.primaryContainer} style={{ paddingVertical: Spacing.md }} />}
+-            {!query.trim() && allDrivers.length > 0 && (
++            {allDrivers.length > 0 && (
+               <Text style={[styles.countFooter, { color: colors.onSurfaceVariant }]}>
+                 {filter === 'all'
+-                  ? `Showing ${allDrivers.length} of ${totalCount}`
++                  ? `Showing ${allDrivers.length} of ${totalCount}${query.trim() ? ' matches' : ''}`
+                   : `${drivers.length} match in ${allDrivers.length} of ${totalCount} loaded`}
+               </Text>
+             )}
+diff --git a/app/users/enforcement/penalties.tsx b/app/users/enforcement/penalties.tsx
+index 664e627..1beb8bb 100644
+--- a/app/users/enforcement/penalties.tsx
++++ b/app/users/enforcement/penalties.tsx
+@@ -4,14 +4,16 @@
+  * Penalties — GET /api/admin/penalties/, POST to issue, POST …/{id}/void/.
+  *
+  * The list comes from the shared EnforcementContext (already fetched when
+- * the section was entered), so it opens instantly. Filter chips and search
+- * run over the loaded rows. Tap a row for every field the backend sent plus
++ * the section was entered), so it opens instantly. Filter chips run over the
++ * loaded rows. Search: a NUMBER is a user ID and goes to the server
++ * (GET …/penalties/?user_id=), so it finds penalties even if they weren't
++ * loaded; other text matches reason / role / category over the loaded rows. Tap a row for every field the backend sent plus
+  * the Void action (active penalties only; two taps — Void, then confirm).
+  * "Issue" opens the penalty form. Issuing or voiding can change a
+  * suspension on the server (3 / 6 active points), so both lists refresh.
+  */
+ 
+-import React, { useCallback, useMemo, useState } from 'react';
++import React, { useCallback, useEffect, useMemo, useState } from 'react';
+ import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
+ import { useSafeAreaInsets } from 'react-native-safe-area-context';
+ 
+@@ -65,7 +67,7 @@ export default function PenaltiesScreen() {
+   const { colors } = useTheme();
+   const insets = useSafeAreaInsets();
+   const { penalties, refreshAfter } = useEnforcement();
+-  const { items, loading, refreshing, error, refresh } = penalties;
++  const { items, loading, refreshing, error, refresh, searchItems, searching, setSearch } = penalties;
+   const { show, toastProps } = useToast();
+   const action = useEnforcementAction();
+ 
+@@ -75,8 +77,18 @@ export default function PenaltiesScreen() {
+   const [selectedId, setSelectedId] = useState<number | null>(null);
+   const [confirming, setConfirming] = useState(false);
+ 
+-  const sorted = useMemo(() => [...items].sort((a, b) => Number(b.id) - Number(a.id)), [items]);
++  // Push the box's text into the list; clear it when leaving so the shared
++  // list isn't left filtered for the next screen.
++  useEffect(() => { setSearch(query); }, [query, setSearch]);
++  useEffect(() => () => setSearch(''), [setSearch]);
++
++  // Server results replace the loaded rows while a (numeric) search is active.
++  const sorted = useMemo(
++    () => [...(searchItems ?? items)].sort((a, b) => Number(b.id) - Number(a.id)),
++    [items, searchItems],
++  );
+   const activeCount = useMemo(() => sorted.filter(isPenaltyActive).length, [sorted]);
++  const totalActive = useMemo(() => items.filter(isPenaltyActive).length, [items]);
+ 
+   const filtered = useMemo(() => {
+     const q = query.trim().toLowerCase();
+@@ -84,16 +96,19 @@ export default function PenaltiesScreen() {
+       const active = isPenaltyActive(p);
+       if (filter === 'active' && !active) return false;
+       if (filter === 'voided' && active) return false;
+-      if (!q) return true;
++      if (!q || searchItems !== null) return true; // the server already matched
+       const hay = [p.id, userIdOf(p), businessIdOf(p), p.role, p.category, p.reason]
+         .filter((v) => v !== null && v !== undefined)
+         .join(' ')
+         .toLowerCase();
+       return hay.includes(q);
+     });
+-  }, [sorted, filter, query]);
++  }, [sorted, filter, query, searchItems]);
+ 
+-  const selected = useMemo(() => items.find((p) => p.id === selectedId) ?? null, [items, selectedId]);
++  const selected = useMemo(
++    () => items.find((p) => p.id === selectedId) ?? searchItems?.find((p) => p.id === selectedId) ?? null,
++    [items, searchItems, selectedId],
++  );
+ 
+   const closeSheet = useCallback(() => {
+     setSelectedId(null);
+@@ -114,13 +129,13 @@ export default function PenaltiesScreen() {
+     <ScreenWrapper>
+       <ScreenHeader
+         title="Penalties"
+-        subtitle={`${activeCount} active · ${sorted.length} total`}
++        subtitle={`${totalActive} active · ${items.length} total`}
+         actionLabel="Issue"
+         onAction={() => setIssueOpen(true)}
+       />
+ 
+       <View style={styles.controls}>
+-        <SearchBox value={query} onChangeText={setQuery} placeholder="Search by user ID, role, reason…" />
++        <SearchBox value={query} onChangeText={setQuery} placeholder="Search by user ID, reason, role…" />
+       </View>
+       <FilterChips<Filter>
+         options={[
+@@ -142,7 +157,7 @@ export default function PenaltiesScreen() {
+         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
+         ListHeaderComponent={
+           <ListState
+-            loading={loading && items.length === 0}
++            loading={(loading && items.length === 0) || searching}
+             error={error}
+             empty={!loading && filtered.length === 0}
+             emptyText={
+diff --git a/app/users/enforcement/suspensions.tsx b/app/users/enforcement/suspensions.tsx
+index bbc762f..784e9eb 100644
+--- a/app/users/enforcement/suspensions.tsx
++++ b/app/users/enforcement/suspensions.tsx
+@@ -4,12 +4,14 @@
+  * Suspensions — GET /api/admin/suspensions/, POST to issue, POST …/{id}/lift/.
+  *
+  * Same shape as the penalties screen: shared list from EnforcementContext,
+- * status chips + scope chips + search over the loaded rows, a row sheet with
++ * status chips + scope chips over the loaded rows. Search: a NUMBER goes to the
++ * server as a user ID and as a business ID (…/suspensions/?user_id= and
++ * ?business_id=, merged); other text matches over the loaded rows. a row sheet with
+  * every field and a Lift action (active suspensions only, confirm first).
+  * "Issue" opens the suspension form (profile / account / business scope).
+  */
+ 
+-import React, { useCallback, useMemo, useState } from 'react';
++import React, { useCallback, useEffect, useMemo, useState } from 'react';
+ import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
+ import { useSafeAreaInsets } from 'react-native-safe-area-context';
+ 
+@@ -65,7 +67,7 @@ export default function SuspensionsScreen() {
+   const { colors } = useTheme();
+   const insets = useSafeAreaInsets();
+   const { suspensions, refreshAfter } = useEnforcement();
+-  const { items, loading, refreshing, error, refresh } = suspensions;
++  const { items, loading, refreshing, error, refresh, searchItems, searching, setSearch } = suspensions;
+   const { show, toastProps } = useToast();
+   const action = useEnforcementAction();
+ 
+@@ -76,8 +78,18 @@ export default function SuspensionsScreen() {
+   const [selectedId, setSelectedId] = useState<number | null>(null);
+   const [confirming, setConfirming] = useState(false);
+ 
+-  const sorted = useMemo(() => [...items].sort((a, b) => Number(b.id) - Number(a.id)), [items]);
++  // Push the box's text into the list; clear it when leaving so the shared
++  // list isn't left filtered for the next screen.
++  useEffect(() => { setSearch(query); }, [query, setSearch]);
++  useEffect(() => () => setSearch(''), [setSearch]);
++
++  // Server results replace the loaded rows while a (numeric) search is active.
++  const sorted = useMemo(
++    () => [...(searchItems ?? items)].sort((a, b) => Number(b.id) - Number(a.id)),
++    [items, searchItems],
++  );
+   const activeCount = useMemo(() => sorted.filter(isSuspensionActive).length, [sorted]);
++  const totalActive = useMemo(() => items.filter(isSuspensionActive).length, [items]);
+ 
+   const filtered = useMemo(() => {
+     const q = query.trim().toLowerCase();
+@@ -86,16 +98,19 @@ export default function SuspensionsScreen() {
+       if (status === 'active' && !active) return false;
+       if (status === 'lifted' && active) return false;
+       if (scope !== 'all' && String(s.scope ?? '').toLowerCase() !== scope) return false;
+-      if (!q) return true;
++      if (!q || searchItems !== null) return true; // the server already matched
+       const hay = [s.id, userIdOf(s), businessIdOf(s), s.role, s.scope, s.level, s.reason]
+         .filter((v) => v !== null && v !== undefined)
+         .join(' ')
+         .toLowerCase();
+       return hay.includes(q);
+     });
+-  }, [sorted, status, scope, query]);
++  }, [sorted, status, scope, query, searchItems]);
+ 
+-  const selected = useMemo(() => items.find((s) => s.id === selectedId) ?? null, [items, selectedId]);
++  const selected = useMemo(
++    () => items.find((s) => s.id === selectedId) ?? searchItems?.find((s) => s.id === selectedId) ?? null,
++    [items, searchItems, selectedId],
++  );
+ 
+   const closeSheet = useCallback(() => {
+     setSelectedId(null);
+@@ -116,13 +131,13 @@ export default function SuspensionsScreen() {
+     <ScreenWrapper>
+       <ScreenHeader
+         title="Suspensions"
+-        subtitle={`${activeCount} active · ${sorted.length} total`}
++        subtitle={`${totalActive} active · ${items.length} total`}
+         actionLabel="Issue"
+         onAction={() => setIssueOpen(true)}
+       />
+ 
+       <View style={styles.controls}>
+-        <SearchBox value={query} onChangeText={setQuery} placeholder="Search by user ID, business ID, reason…" />
++        <SearchBox value={query} onChangeText={setQuery} placeholder="Search by user or business ID, reason…" />
+       </View>
+       <FilterChips<Status>
+         options={[
+@@ -155,7 +170,7 @@ export default function SuspensionsScreen() {
+         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
+         ListHeaderComponent={
+           <ListState
+-            loading={loading && items.length === 0}
++            loading={(loading && items.length === 0) || searching}
+             error={error}
+             empty={!loading && filtered.length === 0}
+             emptyText={
+diff --git a/app/users/list.tsx b/app/users/list.tsx
+index 4412115..d5f0458 100644
+--- a/app/users/list.tsx
++++ b/app/users/list.tsx
+@@ -39,10 +39,12 @@ export default function UsersListScreen() {
+   const insets = useSafeAreaInsets();
+   const [query, setQuery] = useState('');
+ 
++  // Search is SERVER-SIDE: `query` is sent to the users endpoint (debounced
++  // inside the hook), so users on pages that were never loaded are found.
+   const {
+     users, allUsers, totalCount, roleFilter, setRoleFilter, roleTabs,
+-    loading, loadingMore, error, hasMore, loadMore, refresh,
+-  } = useAdminUsers();
++    loading, loadingMore, error, hasMore, loadMore, refresh, searchPending,
++  } = useAdminUsers(query);
+   const overrides = useUserActiveOverrides();
+ 
+   const roleFilterActive = roleFilter !== 'all';
+@@ -58,19 +60,9 @@ export default function UsersListScreen() {
+     [users, overrides],
+   );
+ 
+-  const filtered = useMemo(() => {
+-    if (!query.trim()) return usersWithOverrides;
+-    const q = query.toLowerCase();
+-    return usersWithOverrides.filter((u) => {
+-      const roleLabels = u.roles.map((r) => ROLE_LABEL[normalizeRole(r) as NormalizedRole] ?? r).join(' ');
+-      return (
+-        String(u.id).includes(q) ||
+-        (u.email ?? '').toLowerCase().includes(q) ||
+-        (u.phone_number ?? '').toLowerCase().includes(q) ||
+-        roleLabels.toLowerCase().includes(q)
+-      );
+-    });
+-  }, [usersWithOverrides, query]);
++  // The text search already ran on the server; the role chips are the only
++  // client-side cut (inside the hook).
++  const filtered = usersWithOverrides;
+ 
+   const handleRefresh = useCallback(() => {
+     clearUserActiveOverrides();
+@@ -95,7 +87,7 @@ export default function UsersListScreen() {
+           <Ionicons name="search-outline" size={18} color={colors.onSurfaceVariant} />
+           <TextInput
+             style={[styles.searchInput, { color: colors.onSurface }]}
+-            placeholder="Search loaded users by ID, email, phone, or role..."
++            placeholder="Search users by ID, email or phone..."
+             placeholderTextColor={colors.onSurfaceVariant + '80'}
+             value={query}
+             onChangeText={setQuery}
+@@ -146,7 +138,7 @@ export default function UsersListScreen() {
+           </Text>
+         )}
+ 
+-        {loading && allUsers.length === 0 ? (
++        {(loading || searchPending) && allUsers.length === 0 ? (
+           <View style={styles.loadingState}>
+             <ActivityIndicator color={colors.primaryContainer} />
+           </View>
+@@ -162,16 +154,14 @@ export default function UsersListScreen() {
+             }
+             onEndReachedThreshold={0.4}
+             onEndReached={() => {
+-              // Don't auto-page while searching — more data arriving
+-              // off-screen wouldn't change the visible (searched) results.
+-              // A role filter, by contrast, SHOULD keep paging: matches
+-              // for it may live on pages that haven't loaded yet.
+-              if (!query.trim() && hasMore && !loadingMore) loadMore();
++              // Search results are paged by the server too, so keep paging
++              // while searching (and under a role filter).
++              if (hasMore && !loadingMore) loadMore();
+             }}
+             ListEmptyComponent={
+               <Text style={[styles.emptyText, { color: colors.onSurfaceVariant }]}>
+                 {query.trim()
+-                  ? 'No loaded users match your search.'
++                  ? 'No users match your search.'
+                   : roleFilterActive
+                     ? loadingMore || hasMore
+                       ? `No ${activeTabLabel.toLowerCase()} users in the pages loaded so far.`
+@@ -182,13 +172,11 @@ export default function UsersListScreen() {
+             ListFooterComponent={
+               <>
+                 {renderFooter()}
+-                {!query.trim() && (
+-                  <Text style={[styles.countFooter, { color: colors.onSurfaceVariant }]}>
+-                    {roleFilterActive
+-                      ? `${users.length} ${activeTabLabel.toLowerCase()} in ${allUsers.length} of ${totalCount} loaded`
+-                      : `Showing ${allUsers.length} of ${totalCount}`}
+-                  </Text>
+-                )}
++                <Text style={[styles.countFooter, { color: colors.onSurfaceVariant }]}>
++                  {roleFilterActive
++                    ? `${users.length} ${activeTabLabel.toLowerCase()} in ${allUsers.length} of ${totalCount} loaded`
++                    : `Showing ${allUsers.length} of ${totalCount}${query.trim() ? ' matches' : ''}`}
++                </Text>
+               </>
+             }
+             renderItem={({ item }) => <UserRow user={item} colors={colors} />}
+diff --git a/app/users/support.tsx b/app/users/support.tsx
+index daa652a..d761da2 100644
+--- a/app/users/support.tsx
++++ b/app/users/support.tsx
+@@ -82,6 +82,11 @@ export default function SupportScreen() {
+     loadAdminAccounts(tokens.accessToken).catch(() => {});
+   }, [tokens]);
+ 
++  // Search is SERVER-SIDE: the typed text goes to the tickets endpoint
++  // (debounced inside the hook), so tickets on pages that were never loaded
++  // are found too.
++  const [searchQuery, setSearchQuery] = useState("");
++
+   const {
+     tickets,
+     totalCount,
+@@ -93,9 +98,9 @@ export default function SupportScreen() {
+     hasMore,
+     loadMore,
+     patchTicket,
+-  } = useSupportTickets();
++    searchPending,
++  } = useSupportTickets(searchQuery);
+ 
+-  const [searchQuery, setSearchQuery] = useState("");
+   const [statusTab, setStatusTab] = useState<StatusTab>("open");
+ 
+   // Action sheet
+@@ -139,17 +144,9 @@ export default function SupportScreen() {
+     [tickets, statusTab],
+   );
+ 
+-  const visibleTickets = useMemo(() => {
+-    if (!searchQuery.trim()) return ticketsForTab;
+-    const q = searchQuery.toLowerCase();
+-    return ticketsForTab.filter(
+-      (t) =>
+-        t.owner_id.toLowerCase().includes(q) ||
+-        (t.owner_email ?? "").toLowerCase().includes(q) ||
+-        t.category.toLowerCase().includes(q) ||
+-        t.id.toLowerCase().includes(q),
+-    );
+-  }, [ticketsForTab, searchQuery]);
++  // The search itself already happened on the server — nothing more to
++  // filter here (the open / closed tab above is the only client-side cut).
++  const visibleTickets = ticketsForTab;
+ 
+   const openCount = useMemo(
+     () => tickets.filter((t) => !isClosedStatus(t.status)).length,
+@@ -360,7 +357,7 @@ export default function SupportScreen() {
+                 }}
+               />
+ 
+-              {loading && tickets.length === 0 && (
++              {(loading || searchPending) && tickets.length === 0 && (
+                 <View style={styles.emptyState}>
+                   <ActivityIndicator color={colors.primaryContainer} />
+                 </View>
+@@ -374,7 +371,7 @@ export default function SupportScreen() {
+             </>
+           }
+           ListEmptyComponent={
+-            !loading ? (
++            !loading && !searchPending ? (
+               <View style={styles.emptyState}>
+                 <Ionicons
+                   name="chatbubbles-outline"
+diff --git a/components/analytics/AnalyticsSections.tsx b/components/analytics/AnalyticsSections.tsx
+index e885efe..005d13a 100644
+--- a/components/analytics/AnalyticsSections.tsx
++++ b/components/analytics/AnalyticsSections.tsx
+@@ -38,7 +38,9 @@ import {
+ } from "./AnalyticsRows";
+ import { ListSkeleton, MetricGridSkeleton } from "./AnalyticsSkeletons";
+ 
+-const PREVIEW = 5;
++// Every card on the Stats tab shows at most this many rows; MORE opens the
++// section's own page (app/analytics/[section].tsx) with the full list.
++const PREVIEW = 3;
+ 
+ export type AnalyticsSection =
+   | "most-ordered-food"
+diff --git a/components/drivers/DriverReviewSheet.tsx b/components/drivers/DriverReviewSheet.tsx
+index 1beeb23..5b26fdb 100644
+--- a/components/drivers/DriverReviewSheet.tsx
++++ b/components/drivers/DriverReviewSheet.tsx
+@@ -42,11 +42,13 @@ import {
+   Platform,
+   Pressable,
+   ScrollView,
++  StatusBar,
+   StyleSheet,
+   Text,
+   TextInput,
+   View,
+ } from 'react-native';
++import { useSafeAreaInsets } from 'react-native-safe-area-context';
+ 
+ import { FontFamily, Radius, Spacing } from '@/constants/theme';
+ import { useAuth } from '@/context/AuthContext';
+@@ -266,13 +268,23 @@ export function DriverReviewSheet({ driver, visible, onClose, onDriverPatched }:
+   };
+ 
+   // ── render ──────────────────────────────────────────────────────────────
++  // Android draws this modal edge-to-edge, under the status bar; iOS's
++  // pageSheet already starts below it.
++  const insets = useSafeAreaInsets();
++  const topPad = Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 0) : 0;
+   const approved = driver ? isApproved(driver) : false;
+   const active = driver ? isActive(driver) : true;
+ 
+   return (
+-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
++    <Modal
++      visible={visible}
++      animationType="slide"
++      presentationStyle="pageSheet"
++      statusBarTranslucent
++      onRequestClose={onClose}
++    >
+       <KeyboardAvoidingView
+-        style={[styles.sheet, { backgroundColor: colors.background }]}
++        style={[styles.sheet, { backgroundColor: colors.background, paddingTop: topPad }]}
+         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+       >
+         <View style={[styles.sheetHeader, { borderBottomColor: colors.borderSubtle }]}>
+diff --git a/components/enforcement/pickers.tsx b/components/enforcement/pickers.tsx
+index c67984d..47f6155 100644
+--- a/components/enforcement/pickers.tsx
++++ b/components/enforcement/pickers.tsx
+@@ -58,11 +58,13 @@ function BrowseButton({ onPress }: { onPress: () => void }) {
+ // ── one user ────────────────────────────────────────────────────────────────
+ 
+ export function UserIdField({
+-  label = 'User', value, onChange,
++  label = 'User', value, onChange, onPick,
+ }: {
+   label?: string;
+   value: string;
+   onChange: (v: string) => void;
++  /** Called after a user is chosen from Browse (not on typing). */
++  onPick?: (id: string) => void;
+ }) {
+   const { colors } = useTheme();
+   const [open, setOpen] = useState(false);
+@@ -87,6 +89,7 @@ export function UserIdField({
+           selectedIds={selected ? [selected] : []}
+           onToggle={(id) => {
+             onChange(String(id));
++            onPick?.(String(id));
+             setOpen(false);
+           }}
+           onClose={() => setOpen(false)}
+@@ -260,12 +263,14 @@ function BusinessPickerModal({
+ }
+ 
+ export function BusinessIdField({
+-  label = 'Business', value, onChange, hint,
++  label = 'Business', value, onChange, hint, onPick,
+ }: {
+   label?: string;
+   value: string;
+   onChange: (v: string) => void;
+   hint?: string;
++  /** Called after a business is chosen from Browse (not on typing). */
++  onPick?: (id: string) => void;
+ }) {
+   const { colors } = useTheme();
+   const [open, setOpen] = useState(false);
+@@ -296,6 +301,7 @@ export function BusinessIdField({
+           selectedId={selected}
+           onSelect={(b) => {
+             onChange(String(b.id));
++            onPick?.(String(b.id));
+             setPickedName(b.business_name);
+             setOpen(false);
+           }}
+diff --git a/components/home/Header.tsx b/components/home/Header.tsx
+index a96c2e1..12a9a56 100644
+--- a/components/home/Header.tsx
++++ b/components/home/Header.tsx
+@@ -18,6 +18,7 @@ import {
+   StyleSheet,
+ } from 'react-native';
+ import { Ionicons } from '@expo/vector-icons';
++import { useSafeAreaInsets } from 'react-native-safe-area-context';
+ import { useTheme } from '@/context/ThemeContext';
+ import { Spacing, Radius, FontFamily } from '@/constants/theme';
+ 
+@@ -38,13 +39,16 @@ function usePressScale(toValue = 0.95) {
+ 
+ export function Header({ adminName, avatarUri, onNotificationPress, onAvatarPress }: HeaderProps) {
+   const { colors } = useTheme();
++  const insets = useSafeAreaInsets();
+   const bell   = usePressScale();
+   const avatar = usePressScale();
+ 
+   return (
+     <View style={styles.wrapper}>
+-      {/* ── Top app bar ── */}
+-      <View style={[styles.topBar, { backgroundColor: colors.surface + 'CC', borderBottomColor: colors.divider }]}>
++      {/* ── Top app bar ── the Home screen opts out of ScreenWrapper's top
++          padding, so the status-bar inset is applied here, inside the bar's
++          own background, so the bar tint runs up behind the status bar. */}
++      <View style={[styles.topBar, { paddingTop: insets.top, height: 56 + insets.top, backgroundColor: colors.surface + 'CC', borderBottomColor: colors.divider }]}>
+         <Text style={[styles.appName, { color: colors.primaryContainer }]}>Ovena Admin</Text>
+         <Animated.View style={{ transform: [{ scale: bell.scale }] }}>
+           <TouchableOpacity
+diff --git a/components/notifications/UserPickerModal.tsx b/components/notifications/UserPickerModal.tsx
+index 15da10d..ae3c45a 100644
+--- a/components/notifications/UserPickerModal.tsx
++++ b/components/notifications/UserPickerModal.tsx
+@@ -6,16 +6,16 @@
+  * picker can be closed and reopened without losing anything.
+  *
+  * Data comes from useAdminUsers (GET /api/admin/users/, 20 per page). Search
+- * covers the users loaded so far (id, email, phone); scrolling to the end
+- * loads more. For anyone not loaded yet, the send screen also lets you add
+- * a user by ID directly.
++ * is SERVER-SIDE: the typed text is sent to the users endpoint (debounced)
++ * and the list reloads from the first page, so users beyond the pages loaded
++ * so far can be found. Scrolling to the end loads more results.
+  *
+  * Render this ONLY while it's open — `{open && <UserPickerModal … />}` —
+  * so merely opening the send screen doesn't fetch the users list.
+  */
+ 
+ import { Ionicons } from '@expo/vector-icons';
+-import React, { useMemo, useState } from 'react';
++import React, { useState } from 'react';
+ import {
+   FlatList,
+   Modal,
+@@ -33,7 +33,6 @@ import { Skeleton } from '@/components/Skeleton';
+ import { FontFamily, Radius, Spacing } from '@/constants/theme';
+ import { useTheme } from '@/context/ThemeContext';
+ import { useAdminUsers } from '@/hooks/useAdminUsers';
+-import { AdminAppUser } from '@/types/appData';
+ 
+ export function UserPickerModal({
+   selectedIds,
+@@ -46,25 +45,15 @@ export function UserPickerModal({
+ }) {
+   const { colors } = useTheme();
+   const insets = useSafeAreaInsets();
+-  const { allUsers, totalCount, loading, loadingMore, error, hasMore, loadMore } = useAdminUsers();
+   const [query, setQuery] = useState('');
++  const { allUsers, totalCount, loading, loadingMore, error, hasMore, loadMore, searchPending } =
++    useAdminUsers(query);
+ 
+   // On Android the modal is its own window drawn edge-to-edge, so without
+   // this the header sits UNDER the status bar. (iOS's pageSheet already
+   // starts below it.)
+   const topPad = Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 0) : 0;
+ 
+-  const filtered = useMemo(() => {
+-    const q = query.trim().toLowerCase();
+-    if (!q) return allUsers;
+-    return allUsers.filter(
+-      (u: AdminAppUser) =>
+-        String(u.id).includes(q) ||
+-        (u.email ?? '').toLowerCase().includes(q) ||
+-        (u.phone_number ?? '').toLowerCase().includes(q),
+-    );
+-  }, [allUsers, query]);
+-
+   return (
+     <Modal
+       visible
+@@ -87,7 +76,7 @@ export function UserPickerModal({
+           <Ionicons name="search-outline" size={18} color={colors.onSurfaceVariant} />
+           <TextInput
+             style={[styles.searchInput, { color: colors.onSurface }]}
+-            placeholder="Search loaded users by ID, email or phone..."
++            placeholder="Search users by ID, email or phone..."
+             placeholderTextColor={colors.onSurfaceVariant + '80'}
+             value={query}
+             onChangeText={setQuery}
+@@ -103,22 +92,22 @@ export function UserPickerModal({
+ 
+         {!!error && <Text style={[styles.error, { color: colors.error }]}>{error}</Text>}
+ 
+-        {loading && allUsers.length === 0 ? (
++        {(loading || searchPending) && allUsers.length === 0 ? (
+           <UserRowsSkeleton count={8} />
+         ) : (
+           <FlatList
+-            data={filtered}
++            data={allUsers}
+             keyExtractor={(u) => String(u.id)}
+             contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + Spacing.xl }]}
+             ItemSeparatorComponent={() => <View style={{ height: Spacing.xs }} />}
+             keyboardShouldPersistTaps="handled"
+             onEndReachedThreshold={0.4}
+             onEndReached={() => {
+-              if (!query.trim() && hasMore && !loadingMore) loadMore();
++              if (hasMore && !loadingMore) loadMore();
+             }}
+             ListEmptyComponent={
+               <Text style={[styles.empty, { color: colors.onSurfaceVariant }]}>
+-                {query.trim() ? 'No loaded users match — scroll to load more, or add by ID.' : 'No users found.'}
++                {query.trim() ? 'No users match your search.' : 'No users found.'}
+               </Text>
+             }
+             ListFooterComponent={
+@@ -126,7 +115,7 @@ export function UserPickerModal({
+                 {loadingMore && <UserRowsSkeleton count={2} />}
+                 {allUsers.length > 0 && (
+                   <Text style={[styles.footer, { color: colors.onSurfaceVariant }]}>
+-                    {allUsers.length} of {totalCount} loaded
++                    {allUsers.length} of {totalCount}{query.trim() ? ' matches' : ' loaded'}
+                   </Text>
+                 )}
+               </>
+diff --git a/context/EnforcementContext.tsx b/context/EnforcementContext.tsx
+index 66d7501..16706ee 100644
+--- a/context/EnforcementContext.tsx
++++ b/context/EnforcementContext.tsx
+@@ -41,9 +41,32 @@ interface EnforcementContextValue {
+ 
+ const EnforcementContext = createContext<EnforcementContextValue | null>(null);
+ 
++const isId = (q: string) => /^\d+$/.test(q);
++
+ export function EnforcementProvider({ children }: { children: React.ReactNode }) {
+-  const penalties = useEnforcementList<Penalty>((t) => fetchPenalties(t), 'penalties');
+-  const suspensions = useEnforcementList<Suspension>((t) => fetchSuspensions(t), 'suspensions');
++  // A number typed in a search box is an ID, and these endpoints filter on
++  // IDs server-side (?user_id=, ?business_id=). Anything else returns null →
++  // the screen matches text over the rows already loaded.
++  const penalties = useEnforcementList<Penalty>(
++    (t) => fetchPenalties(t),
++    'penalties',
++    async (t, q) => (isId(q) ? fetchPenalties(t, { user_id: Number(q) }) : null),
++  );
++  const suspensions = useEnforcementList<Suspension>(
++    (t) => fetchSuspensions(t),
++    'suspensions',
++    async (t, q) => {
++      if (!isId(q)) return null;
++      // The number could be a user or a business — ask for both, merge by id.
++      const n = Number(q);
++      const [byUser, byBusiness] = await Promise.all([
++        fetchSuspensions(t, { user_id: n }),
++        fetchSuspensions(t, { business_id: n }),
++      ]);
++      const seen = new Set<number>();
++      return [...byUser, ...byBusiness].filter((s) => (seen.has(s.id) ? false : (seen.add(s.id), true)));
++    },
++  );
+   const bans = useEnforcementList<BanCluster>((t) => fetchIdentityBans(t), 'identity bans');
+   const appeals = useEnforcementList<Appeal>((t) => fetchAppeals(t), 'appeals');
+ 
+diff --git a/hooks/useAdminUsers.ts b/hooks/useAdminUsers.ts
+index 6b09698..3f71770 100644
+--- a/hooks/useAdminUsers.ts
++++ b/hooks/useAdminUsers.ts
+@@ -19,6 +19,13 @@
+  * if a known chip never matches anything while an unexpected one appears,
+  * the normalizeRole() output differs from KNOWN_ROLES here.
+  *
++ * ── Search (SERVER-SIDE) ──
++ * useAdminUsers(search) sends the typed text to the server (debounced) and
++ * re-fetches from offset 0, so it finds users on pages that were never
++ * loaded. The role filter still runs client-side on top of those results.
++ * Responses from a superseded search are discarded, so a slow earlier
++ * request can't overwrite a newer one. See services/searchConfig.ts.
++ *
+  * ── Dedupe on append ──
+  * offset-based pagination against a live-changing user list can produce
+  * overlapping pages — a user created or removed between page N and N+1
+@@ -31,6 +38,12 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+ import { useAuth } from '@/context/AuthContext';
+ import { AdminAppUser } from '@/types/appData';
+ import { fetchAdminUsers, AdminUsersApiError } from '@/services/adminUsersApi';
++import {
++  normalizeSearch,
++  SEARCH_DEBOUNCE_MS,
++  warnIfSearchIgnored,
++} from '@/services/searchConfig';
++import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+ import { normalizeRole, ROLE_LABEL } from '@/utils/roles';
+ 
+ const LOG_TAG = '[useAdminUsers]';
+@@ -72,7 +85,7 @@ function mergeUsers(existing: AdminAppUser[], incoming: AdminAppUser[]): AdminAp
+   return [...existing, ...deduped];
+ }
+ 
+-export function useAdminUsers() {
++export function useAdminUsers(search: string = '') {
+   const { tokens, isAuthenticated } = useAuth();
+ 
+   const [allUsers, setAllUsers] = useState<AdminAppUser[]>([]);
+@@ -83,39 +96,78 @@ export function useAdminUsers() {
+   const [hasMore, setHasMore] = useState(true);
+   const [roleFilter, setRoleFilter] = useState<UserRoleFilter>('all');
+ 
++  const typed = normalizeSearch(search);
++  const debouncedSearch = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
++  /** True from the first keystroke until the matching results are in. */
++  const searchPending = typed !== debouncedSearch;
++
++  // The access token rotates every few minutes — read it through a ref so a
++  // rotation doesn't reset the list (and the admin's scroll / search).
++  const tokenRef = useRef<string | undefined>(tokens?.accessToken);
++  useEffect(() => {
++    tokenRef.current = tokens?.accessToken;
++  }, [tokens]);
++
+   const inFlightRef = useRef(false);
+   const autoPagesRef = useRef(0);
++  const requestRef = useRef(0);
++  const shownSearchRef = useRef('');
++  const unfilteredCountRef = useRef<number | null>(null);
+ 
+   const load = useCallback(async (offset: number, append: boolean) => {
+-    if (!isAuthenticated || !tokens?.accessToken) {
++    const token = tokenRef.current;
++    if (!isAuthenticated || !token) {
+       console.log(`${LOG_TAG} ⏸️ Not authenticated — skipping fetch`);
+       return;
+     }
+-    if (inFlightRef.current) return;
++    if (append && inFlightRef.current) return;
++
++    const requestId = ++requestRef.current;
+     inFlightRef.current = true;
+ 
+-    append ? setLoadingMore(true) : setLoading(true);
++    if (append) {
++      setLoadingMore(true);
++    } else {
++      // A new search shows its own results, not the previous query's rows.
++      if (shownSearchRef.current !== debouncedSearch) {
++        shownSearchRef.current = debouncedSearch;
++        setAllUsers([]);
++        setTotalCount(0);
++        setHasMore(true);
++      }
++      setLoadingMore(false);
++      setLoading(true);
++    }
+     setError(null);
+ 
+     try {
+-      console.log(`${LOG_TAG} 🌐 Fetching offset=${offset}`);
+-      const page = await fetchAdminUsers(offset, tokens.accessToken);
++      console.log(`${LOG_TAG} 🌐 Fetching offset=${offset}${debouncedSearch ? ` search="${debouncedSearch}"` : ''}`);
++      const page = await fetchAdminUsers(offset, token, undefined, debouncedSearch);
++      if (requestId !== requestRef.current) return; // superseded
+ 
+       setAllUsers((prev) => (append ? mergeUsers(prev, page.results) : page.results));
+       setTotalCount(page.count);
+       setHasMore(page.next !== null);
+ 
++      if (!debouncedSearch) unfilteredCountRef.current = page.count;
++      else warnIfSearchIgnored(LOG_TAG, debouncedSearch, unfilteredCountRef.current, page.count);
++
+       console.log(`${LOG_TAG} ✅ Loaded ${page.results.length} users (offset=${offset}, total=${page.count}, hasMore=${page.next !== null})`);
+     } catch (err) {
++      if (requestId !== requestRef.current) return;
+       const message = err instanceof AdminUsersApiError ? err.message : 'Failed to load users';
+       console.error(`${LOG_TAG} ❌`, message);
+       setError(message);
+     } finally {
+-      append ? setLoadingMore(false) : setLoading(false);
+-      inFlightRef.current = false;
++      if (requestId === requestRef.current) {
++        if (append) setLoadingMore(false);
++        else setLoading(false);
++        inFlightRef.current = false;
++      }
+     }
+-  }, [isAuthenticated, tokens]);
++  }, [isAuthenticated, debouncedSearch]);
+ 
++  // Runs on mount and again whenever the (debounced) search changes.
+   useEffect(() => {
+     load(0, false);
+   }, [load]);
+@@ -194,5 +246,6 @@ export function useAdminUsers() {
+     hasMore,
+     loadMore,
+     refresh,
++    searchPending,
+   };
+ }
+\ No newline at end of file
+diff --git a/hooks/useDebouncedValue.ts b/hooks/useDebouncedValue.ts
+new file mode 100644
+index 0000000..97debfd
+--- /dev/null
++++ b/hooks/useDebouncedValue.ts
+@@ -0,0 +1,20 @@
++/**
++ * hooks/useDebouncedValue.ts
++ *
++ * Returns `value`, but only after it has stopped changing for `delayMs`.
++ * Used so a search box fires one request when the admin pauses typing
++ * instead of one per keystroke.
++ */
++
++import { useEffect, useState } from 'react';
++
++export function useDebouncedValue<T>(value: T, delayMs: number): T {
++  const [debounced, setDebounced] = useState(value);
++
++  useEffect(() => {
++    const id = setTimeout(() => setDebounced(value), delayMs);
++    return () => clearTimeout(id);
++  }, [value, delayMs]);
++
++  return debounced;
++}
+diff --git a/hooks/useDriverManagement.ts b/hooks/useDriverManagement.ts
+index bd2d255..4c7bd18 100644
+--- a/hooks/useDriverManagement.ts
++++ b/hooks/useDriverManagement.ts
+@@ -14,6 +14,12 @@
+  * loads more manually. (Accurate TOTALS of what's waiting come from the
+  * dashboard stats, not from counting loaded rows.)
+  *
++ * ── Search (SERVER-SIDE) ──
++ * useDriverManagement(search) sends the typed text to the server (debounced)
++ * and re-fetches from offset 0, so drivers on unloaded pages are found. The
++ * review filters above still narrow whatever the server returns. Stale
++ * responses from an earlier search are discarded. See services/searchConfig.ts.
++ *
+  * ── patchDriver ──
+  * The review sheet changes a driver (approved, status, one fewer pending
+  * document). It calls patchDriver(id, patch) so the list row updates
+@@ -24,6 +30,12 @@
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import { useAuth } from '@/context/AuthContext';
+ import { fetchDriversPage, AppDataApiError } from '@/services/appDataApi';
++import {
++  normalizeSearch,
++  SEARCH_DEBOUNCE_MS,
++  warnIfSearchIgnored,
++} from '@/services/searchConfig';
++import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+ import { ManagedDriver } from '@/types/driverManagement';
+ import { isActive, isApproved, needsReview } from '@/utils/drivers';
+ 
+@@ -65,7 +77,7 @@ function mergeDrivers(existing: ManagedDriver[], incoming: ManagedDriver[]): Man
+   return [...existing, ...deduped];
+ }
+ 
+-export function useDriverManagement() {
++export function useDriverManagement(search: string = '') {
+   const { tokens, isAuthenticated } = useAuth();
+ 
+   const [allDrivers, setAllDrivers] = useState<ManagedDriver[]>([]);
+@@ -76,35 +88,73 @@ export function useDriverManagement() {
+   const [hasMore, setHasMore] = useState(true);
+   const [filter, setFilter] = useState<DriverFilter>('all');
+ 
++  const typed = normalizeSearch(search);
++  const debouncedSearch = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
++  /** True from the first keystroke until the matching results are in. */
++  const searchPending = typed !== debouncedSearch;
++
++  // Token read via a ref: its 5-minute rotation must not reset the list.
++  const tokenRef = useRef<string | undefined>(tokens?.accessToken);
++  useEffect(() => {
++    tokenRef.current = tokens?.accessToken;
++  }, [tokens]);
++
+   const inFlightRef = useRef(false);
+   const autoPagesRef = useRef(0);
++  const requestRef = useRef(0);
++  const shownSearchRef = useRef('');
++  const unfilteredCountRef = useRef<number | null>(null);
+ 
+   const load = useCallback(async (offset: number, append: boolean) => {
+-    if (!isAuthenticated || !tokens?.accessToken) {
++    const token = tokenRef.current;
++    if (!isAuthenticated || !token) {
+       console.log(`${LOG_TAG} ⏸️ Not authenticated — skipping fetch`);
+       return;
+     }
+-    if (inFlightRef.current) return;
++    if (append && inFlightRef.current) return;
++
++    const requestId = ++requestRef.current;
+     inFlightRef.current = true;
+ 
+-    append ? setLoadingMore(true) : setLoading(true);
++    if (append) {
++      setLoadingMore(true);
++    } else {
++      if (shownSearchRef.current !== debouncedSearch) {
++        shownSearchRef.current = debouncedSearch;
++        setAllDrivers([]);
++        setTotalCount(0);
++        setHasMore(true);
++      }
++      setLoadingMore(false);
++      setLoading(true);
++    }
+     setError(null);
+ 
+     try {
+-      const page = await fetchDriversPage(tokens.accessToken, { limit: PAGE_SIZE, offset });
++      const page = await fetchDriversPage(token, { limit: PAGE_SIZE, offset, search: debouncedSearch });
++      if (requestId !== requestRef.current) return; // superseded
++
+       setAllDrivers((prev) => (append ? mergeDrivers(prev, page.results) : page.results));
+       setTotalCount(page.count);
+       setHasMore(page.next !== null);
++
++      if (!debouncedSearch) unfilteredCountRef.current = page.count;
++      else warnIfSearchIgnored(LOG_TAG, debouncedSearch, unfilteredCountRef.current, page.count);
+     } catch (err) {
++      if (requestId !== requestRef.current) return;
+       const message = err instanceof AppDataApiError ? err.message : 'Failed to load drivers';
+       console.error(`${LOG_TAG} ❌`, message);
+       setError(message);
+     } finally {
+-      append ? setLoadingMore(false) : setLoading(false);
+-      inFlightRef.current = false;
++      if (requestId === requestRef.current) {
++        if (append) setLoadingMore(false);
++        else setLoading(false);
++        inFlightRef.current = false;
++      }
+     }
+-  }, [isAuthenticated, tokens]);
++  }, [isAuthenticated, debouncedSearch]);
+ 
++  // Runs on mount and again whenever the (debounced) search changes.
+   useEffect(() => {
+     load(0, false);
+   }, [load]);
+@@ -157,5 +207,6 @@ export function useDriverManagement() {
+     loadMore,
+     refresh,
+     patchDriver,
++    searchPending,
+   };
+ }
+\ No newline at end of file
+diff --git a/hooks/useEnforcementList.ts b/hooks/useEnforcementList.ts
+index a4149c2..d401c8c 100644
+--- a/hooks/useEnforcementList.ts
++++ b/hooks/useEnforcementList.ts
+@@ -10,6 +10,14 @@
+  * token is read through a ref on purpose: it rotates every 5 minutes, and
+  * depending on it directly would refetch every list on each rotation.
+  *
++ * Optional SERVER-SIDE search: pass `searchFetcher(token, query)` and call
++ * `setSearch(text)`. After a short pause the fetcher runs and its rows appear
++ * in `searchItems` (separate from `items`, so the hub's counts never shrink
++ * to a search). The fetcher returns `null` when the query isn't something the
++ * server can filter on (these endpoints only document exact filters such as
++ * user_id) — `searchItems` is then null and the screen matches text locally
++ * over the already-loaded rows. Stale responses are discarded.
++ *
+  * `refresh()` re-fetches without blanking the rows already on screen —
+  * `loading` is only true for the first load, `refreshing` for later ones —
+  * and returns once the request settles. A failed REFRESH keeps the old rows
+@@ -17,6 +25,8 @@
+  */
+ 
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
++import { useDebouncedValue } from '@/hooks/useDebouncedValue';
++import { SEARCH_DEBOUNCE_MS } from '@/services/searchConfig';
+ import { useAuth } from '@/context/AuthContext';
+ import { AppDataApiError } from '@/services/appDataApi';
+ 
+@@ -30,11 +40,18 @@ export interface EnforcementList<T> {
+   loaded: boolean;
+   error: string | null;
+   refresh: () => Promise<void>;
++  /** Server-side search results, or null when no search is active / the
++   *  query can't be searched on the server (match locally instead). */
++  searchItems: T[] | null;
++  /** True from the first keystroke until the search results are in. */
++  searching: boolean;
++  setSearch: (query: string) => void;
+ }
+ 
+ export function useEnforcementList<T>(
+   fetcher: (accessToken: string) => Promise<T[]>,
+   label: string,
++  searchFetcher?: (accessToken: string, query: string) => Promise<T[] | null>,
+ ): EnforcementList<T> {
+   const { tokens, isAuthenticated } = useAuth();
+ 
+@@ -45,9 +62,23 @@ export function useEnforcementList<T>(
+   const [error, setError] = useState<string | null>(null);
+ 
+   const tokenRef = useRef<string | undefined>(tokens?.accessToken);
+-  tokenRef.current = tokens?.accessToken;
+   const fetcherRef = useRef(fetcher);
+-  fetcherRef.current = fetcher;
++  const searchFetcherRef = useRef(searchFetcher);
++  const searchReqRef = useRef(0);
++  const [search, setSearch] = useState('');
++  const typedSearch = search.trim();
++  const debouncedSearch = useDebouncedValue(typedSearch, SEARCH_DEBOUNCE_MS);
++  const [searchItems, setSearchItems] = useState<T[] | null>(null);
++  const [searchInFlight, setSearchInFlight] = useState(false);
++
++  // Keep the refs current (declared BEFORE the effects below that read them,
++  // so they run first on every commit).
++  useEffect(() => {
++    tokenRef.current = tokens?.accessToken;
++    fetcherRef.current = fetcher;
++    searchFetcherRef.current = searchFetcher;
++  });
++
+   const inFlightRef = useRef<Promise<void> | null>(null);
+   const loadedRef = useRef(false);
+   const mountedRef = useRef(true);
+@@ -97,9 +128,35 @@ export function useEnforcementList<T>(
+     if (isAuthenticated) refresh();
+   }, [isAuthenticated, refresh]);
+ 
++  // Server-side search, once the admin pauses typing.
++  useEffect(() => {
++    const id = ++searchReqRef.current;
++    const fn = searchFetcherRef.current;
++    const token = tokenRef.current;
++    if (!debouncedSearch || !fn || !token) {
++      setSearchItems(null);
++      setSearchInFlight(false);
++      return;
++    }
++    setSearchInFlight(true);
++    fn(token, debouncedSearch)
++      .then((rows) => {
++        if (id === searchReqRef.current) setSearchItems(rows);
++      })
++      .catch((err) => {
++        console.error(`[useEnforcementList] ❌ ${label} search:`, err instanceof Error ? err.message : err);
++        if (id === searchReqRef.current) setSearchItems(null); // fall back to local matching
++      })
++      .finally(() => {
++        if (id === searchReqRef.current) setSearchInFlight(false);
++      });
++  }, [debouncedSearch, label]);
++
++  const searching = typedSearch !== debouncedSearch || searchInFlight;
++
+   // Memoized so the provider's context value only changes when data does.
+   return useMemo(
+-    () => ({ items, loading, refreshing, loaded, error, refresh }),
+-    [items, loading, refreshing, loaded, error, refresh],
++    () => ({ items, loading, refreshing, loaded, error, refresh, searchItems, searching, setSearch }),
++    [items, loading, refreshing, loaded, error, refresh, searchItems, searching],
+   );
+ }
+diff --git a/hooks/useSupportTickets.ts b/hooks/useSupportTickets.ts
+index 2422c02..6ceee8e 100644
+--- a/hooks/useSupportTickets.ts
++++ b/hooks/useSupportTickets.ts
+@@ -12,10 +12,22 @@
+  *                       nextOffsetRef pagination cursor — so it can't yank
+  *                       the list out from under someone scrolled further
+  *                       down or reset their loaded pages.
++ *
++ * Search is SERVER-SIDE: useSupportTickets(search) sends the typed text
++ * (debounced) to the list endpoint and reloads from offset 0, so tickets on
++ * unloaded pages are found. While a search is active the background poll is
++ * paused (its page 0 would be the UNFILTERED list), and responses from a
++ * superseded search are discarded. See services/searchConfig.ts.
+  */
+ 
+ import { useAuth } from "@/context/AuthContext";
++import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+ import { fetchSupportTickets } from "@/services/actionsApi";
++import {
++  normalizeSearch,
++  SEARCH_DEBOUNCE_MS,
++  warnIfSearchIgnored,
++} from "@/services/searchConfig";
+ import { OwnerRole, SupportTicket } from "@/types/appData";
+ import { useCallback, useEffect, useRef, useState } from "react";
+ 
+@@ -26,7 +38,7 @@ const LOG_TAG = "[useSupportTickets]";
+ 
+ export type OwnerRoleFilter = "all" | OwnerRole;
+ 
+-export function useSupportTickets() {
++export function useSupportTickets(search: string = "") {
+   const { tokens } = useAuth();
+ 
+   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+@@ -38,28 +50,51 @@ export function useSupportTickets() {
+   const [totalCount, setTotalCount] = useState(0);
+   const [hasMore, setHasMore] = useState(true);
+ 
++  const typed = normalizeSearch(search);
++  const debouncedSearch = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
++  /** True from the first keystroke until the matching results are in. */
++  const searchPending = typed !== debouncedSearch;
++
++  // Token read via a ref so its rotation doesn't reload the inbox; `hasToken`
++  // still re-runs the initial load the moment a token first exists.
++  const hasToken = !!tokens?.accessToken;
++  const tokenRef = useRef<string | undefined>(tokens?.accessToken);
++  useEffect(() => {
++    tokenRef.current = tokens?.accessToken;
++  }, [tokens]);
++
+   const nextOffsetRef = useRef(0);
+   const hasMoreRef = useRef(true);
+   const inFlightRef = useRef(false);
++  const requestRef = useRef(0);
++  const shownSearchRef = useRef("");
++  const unfilteredCountRef = useRef<number | null>(null);
+ 
+   const fetchPage = useCallback(
+     async (offset: number, replace: boolean) => {
+-      if (!tokens?.accessToken) return;
++      const token = tokenRef.current;
++      if (!token) return;
++      const requestId = ++requestRef.current;
+       inFlightRef.current = true;
+       try {
+         console.log(
+-          `${LOG_TAG} 🌐 Fetching tickets — limit=${PAGE_SIZE} offset=${offset}`,
++          `${LOG_TAG} 🌐 Fetching tickets — limit=${PAGE_SIZE} offset=${offset}${debouncedSearch ? ` search="${debouncedSearch}"` : ""}`,
+         );
+-        const page = await fetchSupportTickets(tokens.accessToken, {
++        const page = await fetchSupportTickets(token, {
+           limit: PAGE_SIZE,
+           offset,
++          search: debouncedSearch,
+         });
++        if (requestId !== requestRef.current) return; // superseded
+ 
+         hasMoreRef.current = !!page.next;
+         setHasMore(hasMoreRef.current);
+         nextOffsetRef.current = offset + PAGE_SIZE;
+         setTotalCount(page.count);
+ 
++        if (!debouncedSearch) unfilteredCountRef.current = page.count;
++        else warnIfSearchIgnored(LOG_TAG, debouncedSearch, unfilteredCountRef.current, page.count);
++
+         setTickets((prev) => {
+           const base = replace ? [] : prev;
+           const seen = new Set(base.map((t) => t.id));
+@@ -78,26 +113,40 @@ export function useSupportTickets() {
+         );
+         setError(null);
+       } catch (err: any) {
++        if (requestId !== requestRef.current) return;
+         console.error(
+           `${LOG_TAG} ❌ Failed to load tickets:`,
+           err.message ?? err,
+         );
+         setError(err.message ?? "Failed to load support tickets");
+       } finally {
+-        inFlightRef.current = false;
++        if (requestId === requestRef.current) inFlightRef.current = false;
+       }
+     },
+-    [tokens],
++    [debouncedSearch],
+   );
+ 
+-  // Initial load
++  // Initial load, and again whenever the (debounced) search changes.
+   useEffect(() => {
+-    if (!tokens?.accessToken) return;
++    if (!hasToken) return;
++    // A new search shows its own results, not the previous query's rows.
++    if (shownSearchRef.current !== debouncedSearch) {
++      shownSearchRef.current = debouncedSearch;
++      setTickets([]);
++      setTotalCount(0);
++    }
+     setLoading(true);
++    setLoadingMore(false);
+     nextOffsetRef.current = 0;
+     hasMoreRef.current = true;
+-    fetchPage(0, true).finally(() => setLoading(false));
+-  }, [tokens, fetchPage]);
++    let cancelled = false;
++    fetchPage(0, true).finally(() => {
++      if (!cancelled) setLoading(false);
++    });
++    return () => {
++      cancelled = true;
++    };
++  }, [hasToken, fetchPage, debouncedSearch]);
+ 
+   const loadMore = useCallback(async () => {
+     if (inFlightRef.current || !hasMoreRef.current || loading) return;
+@@ -121,13 +170,17 @@ export function useSupportTickets() {
+    * existing ones are left as-is (their content isn't re-merged/patched
+    * here, since the ticket list endpoint doesn't return per-row change
+    * timestamps to diff against).
++   *
++   * Paused while a search is active: page 0 of the unfiltered list would
++   * pour non-matching tickets into the search results.
+    */
+   const silentRefresh = useCallback(async () => {
+-    if (!tokens?.accessToken || inFlightRef.current) return;
++    const token = tokenRef.current;
++    if (!token || inFlightRef.current || debouncedSearch) return;
+     inFlightRef.current = true;
+     try {
+       console.log(`${LOG_TAG} 🔁 Silent refresh (background poll)`);
+-      const page = await fetchSupportTickets(tokens.accessToken, {
++      const page = await fetchSupportTickets(token, {
+         limit: PAGE_SIZE,
+         offset: 0,
+       });
+@@ -152,7 +205,7 @@ export function useSupportTickets() {
+     } finally {
+       inFlightRef.current = false;
+     }
+-  }, [tokens]);
++  }, [debouncedSearch]);
+ 
+   /** Patch one row in place (after assign / close / reopen succeed). */
+   const patchTicket = useCallback(
+@@ -166,12 +219,12 @@ export function useSupportTickets() {
+ 
+   // 1-minute background refresh
+   useEffect(() => {
+-    if (!tokens?.accessToken) return;
++    if (!hasToken) return;
+     const interval = setInterval(() => {
+       silentRefresh();
+     }, SILENT_REFRESH_INTERVAL_MS);
+     return () => clearInterval(interval);
+-  }, [tokens, silentRefresh]);
++  }, [hasToken, silentRefresh]);
+ 
+   const filteredTickets =
+     ownerRoleFilter === "all"
+@@ -203,5 +256,6 @@ export function useSupportTickets() {
+     refresh,
+     silentRefresh,
+     patchTicket,
++    searchPending,
+   };
+ }
+diff --git a/services/actionsApi.ts b/services/actionsApi.ts
+index ac79212..ec0ebda 100644
+--- a/services/actionsApi.ts
++++ b/services/actionsApi.ts
+@@ -57,6 +57,7 @@ import {
+   ReviewDocumentPayload,
+   ReviewDocumentResponse,
+ } from "../types/driverManagement";
++import { appendSearch } from "./searchConfig";
+ import {
+   EnforcementActionResponse,
+   IssueIdentityBanPayload,
+@@ -141,13 +142,18 @@ export interface FetchSupportTicketsParams {
+   limit?: number;
+   /** Index to start from. Maps to the backend's `offset` query param. */
+   offset?: number;
++  /** Free-text query, sent to the server (see services/searchConfig.ts). */
++  search?: string;
+ }
+ 
+ export async function fetchSupportTickets(
+   accessToken: string,
+-  { limit = 20, offset = 0 }: FetchSupportTicketsParams = {},
++  { limit = 20, offset = 0, search }: FetchSupportTicketsParams = {},
+ ): Promise<PaginatedResponse<SupportTicket>> {
+-  const endpoint = `/api/admin/support/tickets/?limit=${limit}&offset=${offset}`;
++  const endpoint = appendSearch(
++    `/api/admin/support/tickets/?limit=${limit}&offset=${offset}`,
++    search,
++  );
+   console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+   const data = await getJSON<PaginatedResponse<SupportTicket>>(
+     endpoint,
+@@ -456,10 +462,12 @@ export async function createSpinWheel(
+  *  1. `description` is required by Swagger but isn't on list rows — sent as
+  *     ''. If the backend rejects it, the field error is now surfaced in the
+  *     thrown message (see ticketPost).
+- *  2. `assigned_to` / `assigned_identifier` aren't in the Swagger schema and
+- *     the backend doesn't handle them YET — sent anyway on purpose, so it
+- *     works the moment the backend catches up. Remove the two lines in
+- *     buildTicketActionBody if a strict backend ever rejects unknown keys.
++ *  2. `assigned_to` / `assigned_identifier` aren't in the Swagger schema —
++ *     sent anyway on purpose. Remove the two lines in buildTicketActionBody
++ *     if a strict backend ever rejects unknown keys.
++ *  3. ASSIGN additionally needs `user_id` — the agent the ticket is being
++ *     assigned to. The backend answers 400 {"user_id": ["This field is
++ *     required."]} without it (assignTicket adds it; close / reopen don't).
+  */
+ export interface TicketActionPayload {
+   id: string;
+@@ -473,6 +481,8 @@ export interface TicketActionPayload {
+   owner_role: OwnerRole;
+   assigned_to?: number | null;
+   assigned_identifier?: string | null;
++  /** Assign only: the id of the agent taking the ticket. */
++  user_id?: number;
+ }
+ 
+ export interface TicketAssignee {
+@@ -567,12 +577,15 @@ export async function assignTicket(
+   accessToken: string,
+ ): Promise<SupportTicket> {
+   const endpoint = `/api/admin/support/tickets/${ticket.id}/assign/`;
+-  const body = buildTicketActionBody(
+-    ticket,
+-    ticket.status,
+-    ticket.closed_at ?? null,
+-    assignee,
+-  );
++  const body: TicketActionPayload = {
++    ...buildTicketActionBody(
++      ticket,
++      ticket.status,
++      ticket.closed_at ?? null,
++      assignee,
++    ),
++    user_id: assignee.id,
++  };
+   const data = await ticketPost(endpoint, body, accessToken);
+   console.log(
+     `${LOG_TAG} ✅ Ticket assigned [id ${ticket.id}] → ${assignee.id}:`,
+diff --git a/services/adminUsersApi.ts b/services/adminUsersApi.ts
+index d48ec51..d8922f2 100644
+--- a/services/adminUsersApi.ts
++++ b/services/adminUsersApi.ts
+@@ -8,6 +8,7 @@
+  * dedicated error class).
+  */
+ 
++import { appendSearch } from '@/services/searchConfig';
+ import { AdminAppUser, PaginatedResponse } from '@/types/appData';
+ 
+ const BASE_URL = 'https://ovena-backend-production.up.railway.app';
+@@ -26,9 +27,11 @@ export class AdminUsersApiError extends Error {
+ export async function fetchAdminUsers(
+   offset: number,
+   accessToken: string,
+-  limit: number = PAGE_SIZE
++  limit: number = PAGE_SIZE,
++  /** Free-text query, sent to the server (see services/searchConfig.ts). */
++  search?: string,
+ ): Promise<PaginatedResponse<AdminAppUser>> {
+-  const endpoint = `/api/admin/users/?limit=${limit}&offset=${offset}`;
++  const endpoint = appendSearch(`/api/admin/users/?limit=${limit}&offset=${offset}`, search);
+ 
+   const res = await fetch(`${BASE_URL}${endpoint}`, {
+     headers: { Authorization: `Bearer ${accessToken}` },
+diff --git a/services/analyticsApi.ts b/services/analyticsApi.ts
+index e374f81..357e26d 100644
+--- a/services/analyticsApi.ts
++++ b/services/analyticsApi.ts
+@@ -19,8 +19,10 @@ import {
+   TopCustomer,
+   TopRider,
+ } from "../types/analytics";
++import { SEARCH_PARAM } from "./searchConfig";
+ 
+ const BASE_URL = "https://ovena-backend-production.up.railway.app";
++
+ const LOG_TAG = "[analyticsApi]";
+ 
+ // ⚠️ UNVERIFIED: the docs say "custom periods" are supported but don't name
+@@ -108,6 +110,9 @@ async function getJSON<T>(
+ export interface PageParams {
+   limit: number;
+   offset: number;
++  /** Free-text query for the server (see services/searchConfig.ts). Omitted
++   *  from the request when empty. */
++  search?: string;
+ }
+ 
+ // ── Non-paginated ───────────────────────────────────────────────────────────
+@@ -133,7 +138,7 @@ export const fetchMostOrderedFood = (
+ ) =>
+   getJSON<AnalyticsPage<MostOrderedFood>>(
+     "/api/admin/analytics/most-ordered-food/",
+-    { ...rangeParams(range), limit: p.limit, offset: p.offset },
++    { ...rangeParams(range), limit: p.limit, offset: p.offset, [SEARCH_PARAM]: p.search },
+     token,
+   );
+ 
+@@ -144,7 +149,7 @@ export const fetchSalesStatement = (
+ ) =>
+   getJSON<AnalyticsPage<SalesStatementRow>>(
+     "/api/admin/analytics/sales-statement/",
+-    { ...rangeParams(range), limit: p.limit, offset: p.offset },
++    { ...rangeParams(range), limit: p.limit, offset: p.offset, [SEARCH_PARAM]: p.search },
+     token,
+   );
+ 
+@@ -161,7 +166,7 @@ export const fetchTopBusinesses = (
+       ...rangeParams(range),
+       sort_by: sortBy,
+       limit: p.limit,
+-      offset: p.offset,
++      offset: p.offset, [SEARCH_PARAM]: p.search,
+     },
+     token,
+   );
+@@ -179,7 +184,7 @@ export const fetchTopCustomers = (
+       ...rangeParams(range),
+       sort_by: sortBy,
+       limit: p.limit,
+-      offset: p.offset,
++      offset: p.offset, [SEARCH_PARAM]: p.search,
+     },
+     token,
+   );
+@@ -197,7 +202,7 @@ export const fetchTopRiders = (
+       ...rangeParams(range),
+       sort_by: sortBy,
+       limit: p.limit,
+-      offset: p.offset,
++      offset: p.offset, [SEARCH_PARAM]: p.search,
+     },
+     token,
+   );
+@@ -224,7 +229,7 @@ export const fetchCampaignPerformance = (
+     {
+       ...maybeRange(CAMPAIGNS_USE_RANGE, range),
+       limit: p.limit,
+-      offset: p.offset,
++      offset: p.offset, [SEARCH_PARAM]: p.search,
+     },
+     token,
+   );
+@@ -236,7 +241,7 @@ export const fetchCouponUsage = (
+ ) =>
+   getJSON<AnalyticsPage<CouponUsage>>(
+     "/api/admin/marketing/coupon-usage/",
+-    { limit: p.limit, offset: p.offset },
++    { limit: p.limit, offset: p.offset, [SEARCH_PARAM]: p.search },
+     token,
+   );
+ 
+@@ -250,7 +255,7 @@ export const fetchReferralLeaderboard = (
+     {
+       ...maybeRange(REFERRALS_USE_RANGE, range),
+       limit: p.limit,
+-      offset: p.offset,
++      offset: p.offset, [SEARCH_PARAM]: p.search,
+     },
+     token,
+   );
+diff --git a/services/appDataApi.ts b/services/appDataApi.ts
+index 2d3f735..aacc882 100644
+--- a/services/appDataApi.ts
++++ b/services/appDataApi.ts
+@@ -43,6 +43,7 @@ import {
+ } from "../types/appData";
+ import { ManagedBusiness } from "../types/businessManagement";
+ import { AdminDashboardStats } from "../types/dashboardStats";
++import { appendSearch } from "./searchConfig";
+ import {
+   Appeal,
+   AppealFilters,
+@@ -337,9 +338,12 @@ export async function fetchBusinessesPage(
+ // WRITES (approve / status / document review) are in actionsApi.ts.
+ export async function fetchDriversPage(
+   accessToken: string,
+-  { limit = 20, offset = 0 }: { limit?: number; offset?: number } = {},
++  { limit = 20, offset = 0, search }: { limit?: number; offset?: number; search?: string } = {},
+ ): Promise<PaginatedResponse<ManagedDriver>> {
+-  const endpoint = `/api/admin/employees/drivers/?limit=${limit}&offset=${offset}`;
++  const endpoint = appendSearch(
++    `/api/admin/employees/drivers/?limit=${limit}&offset=${offset}`,
++    search,
++  );
+   const data = await getJSON<PaginatedResponse<ManagedDriver>>(
+     endpoint,
+     accessToken,
+diff --git a/services/searchConfig.ts b/services/searchConfig.ts
+new file mode 100644
+index 0000000..00de165
+--- /dev/null
++++ b/services/searchConfig.ts
+@@ -0,0 +1,55 @@
++/**
++ * services/searchConfig.ts
++ *
++ * ONE place that decides how the app asks the server to search a list.
++ *
++ * Searching used to filter only the pages already loaded (20 rows at a time),
++ * so a user / driver / ticket further down simply "wasn't there". Now the
++ * typed text is sent to the list endpoint and the SERVER decides what matches;
++ * the list is re-fetched from offset 0 for each (debounced) query.
++ *
++ * ⚠️ UNVERIFIED: `search` is Django REST Framework's default SearchFilter
++ * parameter, but none of these endpoints' Swagger entries were seen with it.
++ * If the backend names it something else (`q`, `query`, `keyword` …) change
++ * SEARCH_PARAM below — nothing else needs touching. And if a backend ignores
++ * it, the list just comes back unfiltered: warnIfSearchIgnored() prints a
++ * console warning when that looks like what happened.
++ */
++
++export const SEARCH_PARAM = 'search';
++
++/** Wait this long after the last keystroke before asking the server. */
++export const SEARCH_DEBOUNCE_MS = 400;
++
++export function normalizeSearch(query?: string | null): string {
++  return (query ?? '').trim();
++}
++
++/** Appends `&search=…` (or `?search=…`) to an endpoint when there's a query. */
++export function appendSearch(endpoint: string, query?: string | null): string {
++  const q = normalizeSearch(query);
++  if (!q) return endpoint;
++  const joiner = endpoint.includes('?') ? '&' : '?';
++  return `${endpoint}${joiner}${SEARCH_PARAM}=${encodeURIComponent(q)}`;
++}
++
++/**
++ * Cheap diagnostic: a search that returns exactly as many rows as the
++ * unfiltered list almost certainly wasn't applied by the server.
++ * (Short queries are skipped — "a" can legitimately match everything.)
++ */
++export function warnIfSearchIgnored(
++  logTag: string,
++  query: string,
++  unfilteredCount: number | null,
++  resultCount: number,
++): void {
++  const q = normalizeSearch(query);
++  if (q.length < 3 || unfilteredCount === null || unfilteredCount < 10) return;
++  if (resultCount === unfilteredCount) {
++    console.warn(
++      `${logTag} ⚠️ Searching "${q}" returned the SAME total (${resultCount}) as the unfiltered list — ` +
++        `the backend may be ignoring ?${SEARCH_PARAM}=. If so, set SEARCH_PARAM in services/searchConfig.ts.`,
++    );
++  }
++}

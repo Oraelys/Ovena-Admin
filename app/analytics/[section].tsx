@@ -7,8 +7,14 @@
  * Filters:
  *  - Period chips + calendar        → server-side (refetches)
  *  - Sort chips (Top* lists)        → server-side `sort_by` (refetches)
- *  - Category / Status chips, search → client-side over the rows loaded so far
- *    (scroll to load more; search only sees loaded pages)
+ *  - Search                         → server-side (`search` param, debounced,
+ *                                      reloads from the first page), so rows
+ *                                      beyond the loaded pages are found. The
+ *                                      row text match below is kept as a
+ *                                      safety net: if an endpoint ignores
+ *                                      `search`, the box still narrows what
+ *                                      was loaded (see services/searchConfig.ts)
+ *  - Category / Status chips        → client-side over the rows loaded so far
  */
 
 import { Ionicons } from "@expo/vector-icons";
@@ -43,6 +49,8 @@ import ScreenWrapper from "@/components/ScreenWrapper";
 import { FontFamily, Radius, Spacing } from "@/constants/theme";
 import { useTheme } from "@/context/ThemeContext";
 import { useAnalyticsList } from "@/hooks/useAnalyticsData";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { SEARCH_DEBOUNCE_MS } from "@/services/searchConfig";
 import {
   fetchCampaignPerformance,
   fetchCouponUsage,
@@ -214,10 +222,13 @@ export default function AnalyticsSectionScreen() {
   const [search, setSearch] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
 
+  const debouncedSearch = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
+
   const list = useAnalyticsList<any>({
-    queryKey: `${section}|${sort ?? ""}|${rangeKey(range)}`,
+    queryKey: `${section}|${sort ?? ""}|${rangeKey(range)}|${debouncedSearch}`,
     pageSize: 20,
-    fetchPage: (t, p) => config.fetch(t, range, p, sort),
+    fetchPage: (t, p) =>
+      config.fetch(t, range, { ...p, search: debouncedSearch || undefined }, sort),
   });
 
   const filterOptions = useMemo(() => {
@@ -368,7 +379,7 @@ export default function AnalyticsSectionScreen() {
         />
         <TextInput
           style={[styles.searchInput, { color: colors.onSurface }]}
-          placeholder="Search loaded results…"
+          placeholder="Search…"
           placeholderTextColor={colors.onSurfaceVariant + "80"}
           value={search}
           onChangeText={setSearch}

@@ -36,6 +36,7 @@ import {
 } from 'react-native';
 import { Stack } from 'expo-router';
 
+import { BusinessIdField, UserIdField } from '@/components/enforcement/pickers';
 import ScreenWrapper from '@/components/ScreenWrapper';
 import { Skeleton } from '@/components/Skeleton';
 import { useTheme } from '@/context/ThemeContext';
@@ -309,16 +310,7 @@ function CreditWalletCard({ colors, onSuccess }: { colors: Colors; onSuccess: ()
         Adds money to a customer's wallet, e.g. an apology credit for a delayed order.
       </Text>
 
-      <LabeledInput label="User ID" colors={colors}>
-        <TextInput
-          style={inputStyle(colors)}
-          placeholder="e.g. 42"
-          placeholderTextColor={colors.onSurfaceVariant + '80'}
-          keyboardType="number-pad"
-          value={userId}
-          onChangeText={setUserId}
-        />
-      </LabeledInput>
+      <UserIdField label="User ID" value={userId} onChange={setUserId} />
 
       <LabeledInput label="Amount (₦)" colors={colors}>
         <TextInput
@@ -451,33 +443,35 @@ function CommissionCard({ colors }: { colors: Colors }) {
         Look up a restaurant, then change the percentage the platform takes on its orders.
       </Text>
 
-      <LabeledInput label="Business ID" colors={colors}>
-        <View style={styles.inlineRow}>
-          <TextInput
-            style={[inputStyle(colors), { flex: 1 }]}
-            placeholder="e.g. 8"
-            placeholderTextColor={colors.onSurfaceVariant + '80'}
-            keyboardType="number-pad"
-            value={businessId}
-            onChangeText={(v) => {
-              setBusinessId(v);
-              setLoaded(null); // stale lookup must not stay editable
-              setSavedMsg(null);
-            }}
-          />
-          <Pressable
-            onPress={handleLookup}
-            disabled={lookingUp}
-            style={[styles.secondaryBtn, { borderColor: colors.borderSubtle, opacity: lookingUp ? 0.5 : 1 }]}
-          >
-            {lookingUp ? (
-              <ActivityIndicator size="small" color={colors.onSurface} />
-            ) : (
-              <Text style={[styles.secondaryBtnText, { color: colors.onSurface }]}>Look up</Text>
-            )}
-          </Pressable>
-        </View>
-      </LabeledInput>
+      <BusinessIdField
+        label="Business ID"
+        value={businessId}
+        onChange={(v) => {
+          setBusinessId(v);
+          setLoaded(null); // stale lookup must not stay editable
+          setSavedMsg(null);
+        }}
+        onPick={(id) => {
+          // Picking from the list is an explicit choice — look it up straight away.
+          setFormError(null);
+          setSavedMsg(null);
+          lookup(id);
+        }}
+      />
+      <Pressable
+        onPress={handleLookup}
+        disabled={lookingUp}
+        style={[
+          styles.secondaryBtn,
+          { borderColor: colors.borderSubtle, opacity: lookingUp ? 0.5 : 1, alignSelf: 'flex-start' },
+        ]}
+      >
+        {lookingUp ? (
+          <ActivityIndicator size="small" color={colors.onSurface} />
+        ) : (
+          <Text style={[styles.secondaryBtnText, { color: colors.onSurface }]}>Look up</Text>
+        )}
+      </Pressable>
 
       {!!loaded && (
         <>

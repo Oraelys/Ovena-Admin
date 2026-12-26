@@ -19,8 +19,10 @@ import {
   TopCustomer,
   TopRider,
 } from "../types/analytics";
+import { SEARCH_PARAM } from "./searchConfig";
 
 const BASE_URL = "https://ovena-backend-production.up.railway.app";
+
 const LOG_TAG = "[analyticsApi]";
 
 // ⚠️ UNVERIFIED: the docs say "custom periods" are supported but don't name
@@ -108,6 +110,9 @@ async function getJSON<T>(
 export interface PageParams {
   limit: number;
   offset: number;
+  /** Free-text query for the server (see services/searchConfig.ts). Omitted
+   *  from the request when empty. */
+  search?: string;
 }
 
 // ── Non-paginated ───────────────────────────────────────────────────────────
@@ -133,7 +138,7 @@ export const fetchMostOrderedFood = (
 ) =>
   getJSON<AnalyticsPage<MostOrderedFood>>(
     "/api/admin/analytics/most-ordered-food/",
-    { ...rangeParams(range), limit: p.limit, offset: p.offset },
+    { ...rangeParams(range), limit: p.limit, offset: p.offset, [SEARCH_PARAM]: p.search },
     token,
   );
 
@@ -144,7 +149,7 @@ export const fetchSalesStatement = (
 ) =>
   getJSON<AnalyticsPage<SalesStatementRow>>(
     "/api/admin/analytics/sales-statement/",
-    { ...rangeParams(range), limit: p.limit, offset: p.offset },
+    { ...rangeParams(range), limit: p.limit, offset: p.offset, [SEARCH_PARAM]: p.search },
     token,
   );
 
@@ -161,7 +166,7 @@ export const fetchTopBusinesses = (
       ...rangeParams(range),
       sort_by: sortBy,
       limit: p.limit,
-      offset: p.offset,
+      offset: p.offset, [SEARCH_PARAM]: p.search,
     },
     token,
   );
@@ -179,7 +184,7 @@ export const fetchTopCustomers = (
       ...rangeParams(range),
       sort_by: sortBy,
       limit: p.limit,
-      offset: p.offset,
+      offset: p.offset, [SEARCH_PARAM]: p.search,
     },
     token,
   );
@@ -197,7 +202,7 @@ export const fetchTopRiders = (
       ...rangeParams(range),
       sort_by: sortBy,
       limit: p.limit,
-      offset: p.offset,
+      offset: p.offset, [SEARCH_PARAM]: p.search,
     },
     token,
   );
@@ -224,7 +229,7 @@ export const fetchCampaignPerformance = (
     {
       ...maybeRange(CAMPAIGNS_USE_RANGE, range),
       limit: p.limit,
-      offset: p.offset,
+      offset: p.offset, [SEARCH_PARAM]: p.search,
     },
     token,
   );
@@ -236,7 +241,7 @@ export const fetchCouponUsage = (
 ) =>
   getJSON<AnalyticsPage<CouponUsage>>(
     "/api/admin/marketing/coupon-usage/",
-    { limit: p.limit, offset: p.offset },
+    { limit: p.limit, offset: p.offset, [SEARCH_PARAM]: p.search },
     token,
   );
 
@@ -250,7 +255,7 @@ export const fetchReferralLeaderboard = (
     {
       ...maybeRange(REFERRALS_USE_RANGE, range),
       limit: p.limit,
-      offset: p.offset,
+      offset: p.offset, [SEARCH_PARAM]: p.search,
     },
     token,
   );

@@ -6,16 +6,16 @@
  * picker can be closed and reopened without losing anything.
  *
  * Data comes from useAdminUsers (GET /api/admin/users/, 20 per page). Search
- * covers the users loaded so far (id, email, phone); scrolling to the end
- * loads more. For anyone not loaded yet, the send screen also lets you add
- * a user by ID directly.
+ * is SERVER-SIDE: the typed text is sent to the users endpoint (debounced)
+ * and the list reloads from the first page, so users beyond the pages loaded
+ * so far can be found. Scrolling to the end loads more results.
  *
  * Render this ONLY while it's open — `{open && <UserPickerModal … />}` —
  * so merely opening the send screen doesn't fetch the users list.
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   FlatList,
   Modal,
@@ -33,7 +33,6 @@ import { Skeleton } from '@/components/Skeleton';
 import { FontFamily, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/context/ThemeContext';
 import { useAdminUsers } from '@/hooks/useAdminUsers';
-import { AdminAppUser } from '@/types/appData';
 
 export function UserPickerModal({
   selectedIds,
@@ -46,24 +45,14 @@ export function UserPickerModal({
 }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const { allUsers, totalCount, loading, loadingMore, error, hasMore, loadMore } = useAdminUsers();
   const [query, setQuery] = useState('');
+  const { allUsers, totalCount, loading, loadingMore, error, hasMore, loadMore, searchPending } =
+    useAdminUsers(query);
 
   // On Android the modal is its own window drawn edge-to-edge, so without
   // this the header sits UNDER the status bar. (iOS's pageSheet already
   // starts below it.)
   const topPad = Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 0) : 0;
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return allUsers;
-    return allUsers.filter(
-      (u: AdminAppUser) =>
-        String(u.id).includes(q) ||
-        (u.email ?? '').toLowerCase().includes(q) ||
-        (u.phone_number ?? '').toLowerCase().includes(q),
-    );
-  }, [allUsers, query]);
 
   return (
     <Modal
@@ -87,7 +76,7 @@ export function UserPickerModal({
           <Ionicons name="search-outline" size={18} color={colors.onSurfaceVariant} />
           <TextInput
             style={[styles.searchInput, { color: colors.onSurface }]}
-            placeholder="Search loaded users by ID, email or phone..."
+            placeholder="Search users by ID, email or phone..."
             placeholderTextColor={colors.onSurfaceVariant + '80'}
             value={query}
             onChangeText={setQuery}
@@ -103,22 +92,22 @@ export function UserPickerModal({
 
         {!!error && <Text style={[styles.error, { color: colors.error }]}>{error}</Text>}
 
-        {loading && allUsers.length === 0 ? (
+        {(loading || searchPending) && allUsers.length === 0 ? (
           <UserRowsSkeleton count={8} />
         ) : (
           <FlatList
-            data={filtered}
+            data={allUsers}
             keyExtractor={(u) => String(u.id)}
             contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + Spacing.xl }]}
             ItemSeparatorComponent={() => <View style={{ height: Spacing.xs }} />}
             keyboardShouldPersistTaps="handled"
             onEndReachedThreshold={0.4}
             onEndReached={() => {
-              if (!query.trim() && hasMore && !loadingMore) loadMore();
+              if (hasMore && !loadingMore) loadMore();
             }}
             ListEmptyComponent={
               <Text style={[styles.empty, { color: colors.onSurfaceVariant }]}>
-                {query.trim() ? 'No loaded users match — scroll to load more, or add by ID.' : 'No users found.'}
+                {query.trim() ? 'No users match your search.' : 'No users found.'}
               </Text>
             }
             ListFooterComponent={
@@ -126,7 +115,7 @@ export function UserPickerModal({
                 {loadingMore && <UserRowsSkeleton count={2} />}
                 {allUsers.length > 0 && (
                   <Text style={[styles.footer, { color: colors.onSurfaceVariant }]}>
-                    {allUsers.length} of {totalCount} loaded
+                    {allUsers.length} of {totalCount}{query.trim() ? ' matches' : ' loaded'}
                   </Text>
                 )}
               </>

@@ -57,6 +57,7 @@ import {
   ReviewDocumentPayload,
   ReviewDocumentResponse,
 } from "../types/driverManagement";
+import { appendSearch } from "./searchConfig";
 import {
   EnforcementActionResponse,
   IssueIdentityBanPayload,
@@ -141,13 +142,18 @@ export interface FetchSupportTicketsParams {
   limit?: number;
   /** Index to start from. Maps to the backend's `offset` query param. */
   offset?: number;
+  /** Free-text query, sent to the server (see services/searchConfig.ts). */
+  search?: string;
 }
 
 export async function fetchSupportTickets(
   accessToken: string,
-  { limit = 20, offset = 0 }: FetchSupportTicketsParams = {},
+  { limit = 20, offset = 0, search }: FetchSupportTicketsParams = {},
 ): Promise<PaginatedResponse<SupportTicket>> {
-  const endpoint = `/api/admin/support/tickets/?limit=${limit}&offset=${offset}`;
+  const endpoint = appendSearch(
+    `/api/admin/support/tickets/?limit=${limit}&offset=${offset}`,
+    search,
+  );
   console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
   const data = await getJSON<PaginatedResponse<SupportTicket>>(
     endpoint,
@@ -456,10 +462,12 @@ export async function createSpinWheel(
  *  1. `description` is required by Swagger but isn't on list rows — sent as
  *     ''. If the backend rejects it, the field error is now surfaced in the
  *     thrown message (see ticketPost).
- *  2. `assigned_to` / `assigned_identifier` aren't in the Swagger schema and
- *     the backend doesn't handle them YET — sent anyway on purpose, so it
- *     works the moment the backend catches up. Remove the two lines in
- *     buildTicketActionBody if a strict backend ever rejects unknown keys.
+ *  2. `assigned_to` / `assigned_identifier` aren't in the Swagger schema —
+ *     sent anyway on purpose. Remove the two lines in buildTicketActionBody
+ *     if a strict backend ever rejects unknown keys.
+ *  3. ASSIGN additionally needs `user_id` — the agent the ticket is being
+ *     assigned to. The backend answers 400 {"user_id": ["This field is
+ *     required."]} without it (assignTicket adds it; close / reopen don't).
  */
 export interface TicketActionPayload {
   id: string;
@@ -473,6 +481,8 @@ export interface TicketActionPayload {
   owner_role: OwnerRole;
   assigned_to?: number | null;
   assigned_identifier?: string | null;
+  /** Assign only: the id of the agent taking the ticket. */
+  user_id?: number;
 }
 
 export interface TicketAssignee {
@@ -567,12 +577,15 @@ export async function assignTicket(
   accessToken: string,
 ): Promise<SupportTicket> {
   const endpoint = `/api/admin/support/tickets/${ticket.id}/assign/`;
-  const body = buildTicketActionBody(
-    ticket,
-    ticket.status,
-    ticket.closed_at ?? null,
-    assignee,
-  );
+  const body: TicketActionPayload = {
+    ...buildTicketActionBody(
+      ticket,
+      ticket.status,
+      ticket.closed_at ?? null,
+      assignee,
+    ),
+    user_id: assignee.id,
+  };
   const data = await ticketPost(endpoint, body, accessToken);
   console.log(
     `${LOG_TAG} ✅ Ticket assigned [id ${ticket.id}] → ${assignee.id}:`,

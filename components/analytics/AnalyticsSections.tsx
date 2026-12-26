@@ -38,7 +38,9 @@ import {
 } from "./AnalyticsRows";
 import { ListSkeleton, MetricGridSkeleton } from "./AnalyticsSkeletons";
 
-const PREVIEW = 5;
+// Every card on the Stats tab shows at most this many rows; MORE opens the
+// section's own page (app/analytics/[section].tsx) with the full list.
+const PREVIEW = 3;
 
 export type AnalyticsSection =
   | "most-ordered-food"

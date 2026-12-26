@@ -4,12 +4,14 @@
  * Suspensions — GET /api/admin/suspensions/, POST to issue, POST …/{id}/lift/.
  *
  * Same shape as the penalties screen: shared list from EnforcementContext,
- * status chips + scope chips + search over the loaded rows, a row sheet with
+ * status chips + scope chips over the loaded rows. Search: a NUMBER goes to the
+ * server as a user ID and as a business ID (…/suspensions/?user_id= and
+ * ?business_id=, merged); other text matches over the loaded rows. a row sheet with
  * every field and a Lift action (active suspensions only, confirm first).
  * "Issue" opens the suspension form (profile / account / business scope).
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -65,7 +67,7 @@ export default function SuspensionsScreen() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { suspensions, refreshAfter } = useEnforcement();
-  const { items, loading, refreshing, error, refresh } = suspensions;
+  const { items, loading, refreshing, error, refresh, searchItems, searching, setSearch } = suspensions;
   const { show, toastProps } = useToast();
   const action = useEnforcementAction();
 
@@ -76,8 +78,18 @@ export default function SuspensionsScreen() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [confirming, setConfirming] = useState(false);
 
-  const sorted = useMemo(() => [...items].sort((a, b) => Number(b.id) - Number(a.id)), [items]);
+  // Push the box's text into the list; clear it when leaving so the shared
+  // list isn't left filtered for the next screen.
+  useEffect(() => { setSearch(query); }, [query, setSearch]);
+  useEffect(() => () => setSearch(''), [setSearch]);
+
+  // Server results replace the loaded rows while a (numeric) search is active.
+  const sorted = useMemo(
+    () => [...(searchItems ?? items)].sort((a, b) => Number(b.id) - Number(a.id)),
+    [items, searchItems],
+  );
   const activeCount = useMemo(() => sorted.filter(isSuspensionActive).length, [sorted]);
+  const totalActive = useMemo(() => items.filter(isSuspensionActive).length, [items]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -86,16 +98,19 @@ export default function SuspensionsScreen() {
       if (status === 'active' && !active) return false;
       if (status === 'lifted' && active) return false;
       if (scope !== 'all' && String(s.scope ?? '').toLowerCase() !== scope) return false;
-      if (!q) return true;
+      if (!q || searchItems !== null) return true; // the server already matched
       const hay = [s.id, userIdOf(s), businessIdOf(s), s.role, s.scope, s.level, s.reason]
         .filter((v) => v !== null && v !== undefined)
         .join(' ')
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [sorted, status, scope, query]);
+  }, [sorted, status, scope, query, searchItems]);
 
-  const selected = useMemo(() => items.find((s) => s.id === selectedId) ?? null, [items, selectedId]);
+  const selected = useMemo(
+    () => items.find((s) => s.id === selectedId) ?? searchItems?.find((s) => s.id === selectedId) ?? null,
+    [items, searchItems, selectedId],
+  );
 
   const closeSheet = useCallback(() => {
     setSelectedId(null);
@@ -116,13 +131,13 @@ export default function SuspensionsScreen() {
     <ScreenWrapper>
       <ScreenHeader
         title="Suspensions"
-        subtitle={`${activeCount} active · ${sorted.length} total`}
+        subtitle={`${totalActive} active · ${items.length} total`}
         actionLabel="Issue"
         onAction={() => setIssueOpen(true)}
       />
 
       <View style={styles.controls}>
-        <SearchBox value={query} onChangeText={setQuery} placeholder="Search by user ID, business ID, reason…" />
+        <SearchBox value={query} onChangeText={setQuery} placeholder="Search by user or business ID, reason…" />
       </View>
       <FilterChips<Status>
         options={[
@@ -155,7 +170,7 @@ export default function SuspensionsScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
         ListHeaderComponent={
           <ListState
-            loading={loading && items.length === 0}
+            loading={(loading && items.length === 0) || searching}
             error={error}
             empty={!loading && filtered.length === 0}
             emptyText={

@@ -4,14 +4,16 @@
  * Penalties — GET /api/admin/penalties/, POST to issue, POST …/{id}/void/.
  *
  * The list comes from the shared EnforcementContext (already fetched when
- * the section was entered), so it opens instantly. Filter chips and search
- * run over the loaded rows. Tap a row for every field the backend sent plus
+ * the section was entered), so it opens instantly. Filter chips run over the
+ * loaded rows. Search: a NUMBER is a user ID and goes to the server
+ * (GET …/penalties/?user_id=), so it finds penalties even if they weren't
+ * loaded; other text matches reason / role / category over the loaded rows. Tap a row for every field the backend sent plus
  * the Void action (active penalties only; two taps — Void, then confirm).
  * "Issue" opens the penalty form. Issuing or voiding can change a
  * suspension on the server (3 / 6 active points), so both lists refresh.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -65,7 +67,7 @@ export default function PenaltiesScreen() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { penalties, refreshAfter } = useEnforcement();
-  const { items, loading, refreshing, error, refresh } = penalties;
+  const { items, loading, refreshing, error, refresh, searchItems, searching, setSearch } = penalties;
   const { show, toastProps } = useToast();
   const action = useEnforcementAction();
 
@@ -75,8 +77,18 @@ export default function PenaltiesScreen() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [confirming, setConfirming] = useState(false);
 
-  const sorted = useMemo(() => [...items].sort((a, b) => Number(b.id) - Number(a.id)), [items]);
+  // Push the box's text into the list; clear it when leaving so the shared
+  // list isn't left filtered for the next screen.
+  useEffect(() => { setSearch(query); }, [query, setSearch]);
+  useEffect(() => () => setSearch(''), [setSearch]);
+
+  // Server results replace the loaded rows while a (numeric) search is active.
+  const sorted = useMemo(
+    () => [...(searchItems ?? items)].sort((a, b) => Number(b.id) - Number(a.id)),
+    [items, searchItems],
+  );
   const activeCount = useMemo(() => sorted.filter(isPenaltyActive).length, [sorted]);
+  const totalActive = useMemo(() => items.filter(isPenaltyActive).length, [items]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -84,16 +96,19 @@ export default function PenaltiesScreen() {
       const active = isPenaltyActive(p);
       if (filter === 'active' && !active) return false;
       if (filter === 'voided' && active) return false;
-      if (!q) return true;
+      if (!q || searchItems !== null) return true; // the server already matched
       const hay = [p.id, userIdOf(p), businessIdOf(p), p.role, p.category, p.reason]
         .filter((v) => v !== null && v !== undefined)
         .join(' ')
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [sorted, filter, query]);
+  }, [sorted, filter, query, searchItems]);
 
-  const selected = useMemo(() => items.find((p) => p.id === selectedId) ?? null, [items, selectedId]);
+  const selected = useMemo(
+    () => items.find((p) => p.id === selectedId) ?? searchItems?.find((p) => p.id === selectedId) ?? null,
+    [items, searchItems, selectedId],
+  );
 
   const closeSheet = useCallback(() => {
     setSelectedId(null);
@@ -114,13 +129,13 @@ export default function PenaltiesScreen() {
     <ScreenWrapper>
       <ScreenHeader
         title="Penalties"
-        subtitle={`${activeCount} active · ${sorted.length} total`}
+        subtitle={`${totalActive} active · ${items.length} total`}
         actionLabel="Issue"
         onAction={() => setIssueOpen(true)}
       />
 
       <View style={styles.controls}>
-        <SearchBox value={query} onChangeText={setQuery} placeholder="Search by user ID, role, reason…" />
+        <SearchBox value={query} onChangeText={setQuery} placeholder="Search by user ID, reason, role…" />
       </View>
       <FilterChips<Filter>
         options={[
@@ -142,7 +157,7 @@ export default function PenaltiesScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
         ListHeaderComponent={
           <ListState
-            loading={loading && items.length === 0}
+            loading={(loading && items.length === 0) || searching}
             error={error}
             empty={!loading && filtered.length === 0}
             emptyText={

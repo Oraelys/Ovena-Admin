@@ -43,6 +43,7 @@ import {
 } from "../types/appData";
 import { ManagedBusiness } from "../types/businessManagement";
 import { AdminDashboardStats } from "../types/dashboardStats";
+import { appendSearch } from "./searchConfig";
 import {
   Appeal,
   AppealFilters,
@@ -337,9 +338,12 @@ export async function fetchBusinessesPage(
 // WRITES (approve / status / document review) are in actionsApi.ts.
 export async function fetchDriversPage(
   accessToken: string,
-  { limit = 20, offset = 0 }: { limit?: number; offset?: number } = {},
+  { limit = 20, offset = 0, search }: { limit?: number; offset?: number; search?: string } = {},
 ): Promise<PaginatedResponse<ManagedDriver>> {
-  const endpoint = `/api/admin/employees/drivers/?limit=${limit}&offset=${offset}`;
+  const endpoint = appendSearch(
+    `/api/admin/employees/drivers/?limit=${limit}&offset=${offset}`,
+    search,
+  );
   const data = await getJSON<PaginatedResponse<ManagedDriver>>(
     endpoint,
     accessToken,

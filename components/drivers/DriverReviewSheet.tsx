@@ -42,11 +42,13 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { FontFamily, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
@@ -266,13 +268,23 @@ export function DriverReviewSheet({ driver, visible, onClose, onDriverPatched }:
   };
 
   // ── render ──────────────────────────────────────────────────────────────
+  // Android draws this modal edge-to-edge, under the status bar; iOS's
+  // pageSheet already starts below it.
+  const insets = useSafeAreaInsets();
+  const topPad = Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 0) : 0;
   const approved = driver ? isApproved(driver) : false;
   const active = driver ? isActive(driver) : true;
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
       <KeyboardAvoidingView
-        style={[styles.sheet, { backgroundColor: colors.background }]}
+        style={[styles.sheet, { backgroundColor: colors.background, paddingTop: topPad }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <View style={[styles.sheetHeader, { borderBottomColor: colors.borderSubtle }]}>

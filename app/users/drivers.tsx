@@ -64,25 +64,20 @@ export default function DriverManagementScreen() {
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
+  // Search is SERVER-SIDE: `query` is sent to the drivers endpoint (debounced
+  // inside the hook), so drivers on pages that were never loaded are found.
   const {
     drivers, allDrivers, totalCount, filter, setFilter,
-    loading, loadingMore, error, hasMore, loadMore, refresh, patchDriver,
-  } = useDriverManagement();
+    loading, loadingMore, error, hasMore, loadMore, refresh, patchDriver, searchPending,
+  } = useDriverManagement(query);
   const { stats, refresh: refreshStats } = useDashboardStats();
 
   const pendingDocs = stats?.drivers?.pending_documents;
   const pendingApps = stats?.drivers?.pending_onboarding_submissions;
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return drivers;
-    return drivers.filter((d) =>
-      driverName(d).toLowerCase().includes(q) ||
-      (d.user?.email ?? '').toLowerCase().includes(q) ||
-      (d.user?.phone_number ?? '').toLowerCase().includes(q) ||
-      (d.vehicle_number ?? '').toLowerCase().includes(q),
-    );
-  }, [drivers, query]);
+  // The text search already ran on the server; the review chips are the only
+  // client-side cut (inside the hook).
+  const filtered = drivers;
 
   const selected = useMemo(
     () => allDrivers.find((d) => d.id === selectedId) ?? null,
@@ -111,7 +106,8 @@ export default function DriverManagementScreen() {
         }
         onEndReachedThreshold={0.4}
         onEndReached={() => {
-          if (!query.trim() && hasMore && !loadingMore) loadMore();
+          // Search results are paged by the server too — keep paging while searching.
+          if (hasMore && !loadingMore) loadMore();
         }}
         ListHeaderComponent={
           <View style={styles.header}>
@@ -140,7 +136,7 @@ export default function DriverManagementScreen() {
               <Ionicons name="search-outline" size={18} color={colors.onSurfaceVariant} />
               <TextInput
                 style={[styles.searchInput, { color: colors.onSurface }]}
-                placeholder="Search loaded drivers by name, phone, email or plate..."
+                placeholder="Search drivers by name, phone, email or plate..."
                 placeholderTextColor={colors.onSurfaceVariant + '80'}
                 value={query}
                 onChangeText={setQuery}
@@ -181,16 +177,16 @@ export default function DriverManagementScreen() {
             />
 
             {!!error && <Text style={{ color: colors.error }}>{error}</Text>}
-            {loading && allDrivers.length === 0 && (
+            {(loading || searchPending) && allDrivers.length === 0 && (
               <ActivityIndicator color={colors.primaryContainer} style={{ paddingVertical: Spacing.xl }} />
             )}
           </View>
         }
         ListEmptyComponent={
-          !loading ? (
+          !loading && !searchPending ? (
             <Text style={[styles.empty, { color: colors.onSurfaceVariant }]}>
               {query.trim()
-                ? 'No loaded drivers match your search.'
+                ? 'No drivers match your search.'
                 : filter !== 'all'
                   ? hasMore || loadingMore
                     ? `No "${filterLabel}" drivers in the pages loaded so far.`
@@ -202,10 +198,10 @@ export default function DriverManagementScreen() {
         ListFooterComponent={
           <>
             {loadingMore && <ActivityIndicator color={colors.primaryContainer} style={{ paddingVertical: Spacing.md }} />}
-            {!query.trim() && allDrivers.length > 0 && (
+            {allDrivers.length > 0 && (
               <Text style={[styles.countFooter, { color: colors.onSurfaceVariant }]}>
                 {filter === 'all'
-                  ? `Showing ${allDrivers.length} of ${totalCount}`
+                  ? `Showing ${allDrivers.length} of ${totalCount}${query.trim() ? ' matches' : ''}`
                   : `${drivers.length} match in ${allDrivers.length} of ${totalCount} loaded`}
               </Text>
             )}

@@ -58,11 +58,13 @@ function BrowseButton({ onPress }: { onPress: () => void }) {
 // ── one user ────────────────────────────────────────────────────────────────
 
 export function UserIdField({
-  label = 'User', value, onChange,
+  label = 'User', value, onChange, onPick,
 }: {
   label?: string;
   value: string;
   onChange: (v: string) => void;
+  /** Called after a user is chosen from Browse (not on typing). */
+  onPick?: (id: string) => void;
 }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
@@ -87,6 +89,7 @@ export function UserIdField({
           selectedIds={selected ? [selected] : []}
           onToggle={(id) => {
             onChange(String(id));
+            onPick?.(String(id));
             setOpen(false);
           }}
           onClose={() => setOpen(false)}
@@ -260,12 +263,14 @@ function BusinessPickerModal({
 }
 
 export function BusinessIdField({
-  label = 'Business', value, onChange, hint,
+  label = 'Business', value, onChange, hint, onPick,
 }: {
   label?: string;
   value: string;
   onChange: (v: string) => void;
   hint?: string;
+  /** Called after a business is chosen from Browse (not on typing). */
+  onPick?: (id: string) => void;
 }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
@@ -296,6 +301,7 @@ export function BusinessIdField({
           selectedId={selected}
           onSelect={(b) => {
             onChange(String(b.id));
+            onPick?.(String(b.id));
             setPickedName(b.business_name);
             setOpen(false);
           }}

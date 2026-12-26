@@ -10,6 +10,14 @@
  * token is read through a ref on purpose: it rotates every 5 minutes, and
  * depending on it directly would refetch every list on each rotation.
  *
+ * Optional SERVER-SIDE search: pass `searchFetcher(token, query)` and call
+ * `setSearch(text)`. After a short pause the fetcher runs and its rows appear
+ * in `searchItems` (separate from `items`, so the hub's counts never shrink
+ * to a search). The fetcher returns `null` when the query isn't something the
+ * server can filter on (these endpoints only document exact filters such as
+ * user_id) — `searchItems` is then null and the screen matches text locally
+ * over the already-loaded rows. Stale responses are discarded.
+ *
  * `refresh()` re-fetches without blanking the rows already on screen —
  * `loading` is only true for the first load, `refreshing` for later ones —
  * and returns once the request settles. A failed REFRESH keeps the old rows
@@ -17,6 +25,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { SEARCH_DEBOUNCE_MS } from '@/services/searchConfig';
 import { useAuth } from '@/context/AuthContext';
 import { AppDataApiError } from '@/services/appDataApi';
 
@@ -30,11 +40,18 @@ export interface EnforcementList<T> {
   loaded: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  /** Server-side search results, or null when no search is active / the
+   *  query can't be searched on the server (match locally instead). */
+  searchItems: T[] | null;
+  /** True from the first keystroke until the search results are in. */
+  searching: boolean;
+  setSearch: (query: string) => void;
 }
 
 export function useEnforcementList<T>(
   fetcher: (accessToken: string) => Promise<T[]>,
   label: string,
+  searchFetcher?: (accessToken: string, query: string) => Promise<T[] | null>,
 ): EnforcementList<T> {
   const { tokens, isAuthenticated } = useAuth();
 
@@ -45,9 +62,23 @@ export function useEnforcementList<T>(
   const [error, setError] = useState<string | null>(null);
 
   const tokenRef = useRef<string | undefined>(tokens?.accessToken);
-  tokenRef.current = tokens?.accessToken;
   const fetcherRef = useRef(fetcher);
-  fetcherRef.current = fetcher;
+  const searchFetcherRef = useRef(searchFetcher);
+  const searchReqRef = useRef(0);
+  const [search, setSearch] = useState('');
+  const typedSearch = search.trim();
+  const debouncedSearch = useDebouncedValue(typedSearch, SEARCH_DEBOUNCE_MS);
+  const [searchItems, setSearchItems] = useState<T[] | null>(null);
+  const [searchInFlight, setSearchInFlight] = useState(false);
+
+  // Keep the refs current (declared BEFORE the effects below that read them,
+  // so they run first on every commit).
+  useEffect(() => {
+    tokenRef.current = tokens?.accessToken;
+    fetcherRef.current = fetcher;
+    searchFetcherRef.current = searchFetcher;
+  });
+
   const inFlightRef = useRef<Promise<void> | null>(null);
   const loadedRef = useRef(false);
   const mountedRef = useRef(true);
@@ -97,9 +128,35 @@ export function useEnforcementList<T>(
     if (isAuthenticated) refresh();
   }, [isAuthenticated, refresh]);
 
+  // Server-side search, once the admin pauses typing.
+  useEffect(() => {
+    const id = ++searchReqRef.current;
+    const fn = searchFetcherRef.current;
+    const token = tokenRef.current;
+    if (!debouncedSearch || !fn || !token) {
+      setSearchItems(null);
+      setSearchInFlight(false);
+      return;
+    }
+    setSearchInFlight(true);
+    fn(token, debouncedSearch)
+      .then((rows) => {
+        if (id === searchReqRef.current) setSearchItems(rows);
+      })
+      .catch((err) => {
+        console.error(`[useEnforcementList] ❌ ${label} search:`, err instanceof Error ? err.message : err);
+        if (id === searchReqRef.current) setSearchItems(null); // fall back to local matching
+      })
+      .finally(() => {
+        if (id === searchReqRef.current) setSearchInFlight(false);
+      });
+  }, [debouncedSearch, label]);
+
+  const searching = typedSearch !== debouncedSearch || searchInFlight;
+
   // Memoized so the provider's context value only changes when data does.
   return useMemo(
-    () => ({ items, loading, refreshing, loaded, error, refresh }),
-    [items, loading, refreshing, loaded, error, refresh],
+    () => ({ items, loading, refreshing, loaded, error, refresh, searchItems, searching, setSearch }),
+    [items, loading, refreshing, loaded, error, refresh, searchItems, searching],
   );
 }

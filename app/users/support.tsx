@@ -82,6 +82,11 @@ export default function SupportScreen() {
     loadAdminAccounts(tokens.accessToken).catch(() => {});
   }, [tokens]);
 
+  // Search is SERVER-SIDE: the typed text goes to the tickets endpoint
+  // (debounced inside the hook), so tickets on pages that were never loaded
+  // are found too.
+  const [searchQuery, setSearchQuery] = useState("");
+
   const {
     tickets,
     totalCount,
@@ -93,9 +98,9 @@ export default function SupportScreen() {
     hasMore,
     loadMore,
     patchTicket,
-  } = useSupportTickets();
+    searchPending,
+  } = useSupportTickets(searchQuery);
 
-  const [searchQuery, setSearchQuery] = useState("");
   const [statusTab, setStatusTab] = useState<StatusTab>("open");
 
   // Action sheet
@@ -139,17 +144,9 @@ export default function SupportScreen() {
     [tickets, statusTab],
   );
 
-  const visibleTickets = useMemo(() => {
-    if (!searchQuery.trim()) return ticketsForTab;
-    const q = searchQuery.toLowerCase();
-    return ticketsForTab.filter(
-      (t) =>
-        t.owner_id.toLowerCase().includes(q) ||
-        (t.owner_email ?? "").toLowerCase().includes(q) ||
-        t.category.toLowerCase().includes(q) ||
-        t.id.toLowerCase().includes(q),
-    );
-  }, [ticketsForTab, searchQuery]);
+  // The search itself already happened on the server — nothing more to
+  // filter here (the open / closed tab above is the only client-side cut).
+  const visibleTickets = ticketsForTab;
 
   const openCount = useMemo(
     () => tickets.filter((t) => !isClosedStatus(t.status)).length,
@@ -360,7 +357,7 @@ export default function SupportScreen() {
                 }}
               />
 
-              {loading && tickets.length === 0 && (
+              {(loading || searchPending) && tickets.length === 0 && (
                 <View style={styles.emptyState}>
                   <ActivityIndicator color={colors.primaryContainer} />
                 </View>
@@ -374,7 +371,7 @@ export default function SupportScreen() {
             </>
           }
           ListEmptyComponent={
-            !loading ? (
+            !loading && !searchPending ? (
               <View style={styles.emptyState}>
                 <Ionicons
                   name="chatbubbles-outline"

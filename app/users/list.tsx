@@ -39,10 +39,12 @@ export default function UsersListScreen() {
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
 
+  // Search is SERVER-SIDE: `query` is sent to the users endpoint (debounced
+  // inside the hook), so users on pages that were never loaded are found.
   const {
     users, allUsers, totalCount, roleFilter, setRoleFilter, roleTabs,
-    loading, loadingMore, error, hasMore, loadMore, refresh,
-  } = useAdminUsers();
+    loading, loadingMore, error, hasMore, loadMore, refresh, searchPending,
+  } = useAdminUsers(query);
   const overrides = useUserActiveOverrides();
 
   const roleFilterActive = roleFilter !== 'all';
@@ -58,19 +60,9 @@ export default function UsersListScreen() {
     [users, overrides],
   );
 
-  const filtered = useMemo(() => {
-    if (!query.trim()) return usersWithOverrides;
-    const q = query.toLowerCase();
-    return usersWithOverrides.filter((u) => {
-      const roleLabels = u.roles.map((r) => ROLE_LABEL[normalizeRole(r) as NormalizedRole] ?? r).join(' ');
-      return (
-        String(u.id).includes(q) ||
-        (u.email ?? '').toLowerCase().includes(q) ||
-        (u.phone_number ?? '').toLowerCase().includes(q) ||
-        roleLabels.toLowerCase().includes(q)
-      );
-    });
-  }, [usersWithOverrides, query]);
+  // The text search already ran on the server; the role chips are the only
+  // client-side cut (inside the hook).
+  const filtered = usersWithOverrides;
 
   const handleRefresh = useCallback(() => {
     clearUserActiveOverrides();
@@ -95,7 +87,7 @@ export default function UsersListScreen() {
           <Ionicons name="search-outline" size={18} color={colors.onSurfaceVariant} />
           <TextInput
             style={[styles.searchInput, { color: colors.onSurface }]}
-            placeholder="Search loaded users by ID, email, phone, or role..."
+            placeholder="Search users by ID, email or phone..."
             placeholderTextColor={colors.onSurfaceVariant + '80'}
             value={query}
             onChangeText={setQuery}
@@ -146,7 +138,7 @@ export default function UsersListScreen() {
           </Text>
         )}
 
-        {loading && allUsers.length === 0 ? (
+        {(loading || searchPending) && allUsers.length === 0 ? (
           <View style={styles.loadingState}>
             <ActivityIndicator color={colors.primaryContainer} />
           </View>
@@ -162,16 +154,14 @@ export default function UsersListScreen() {
             }
             onEndReachedThreshold={0.4}
             onEndReached={() => {
-              // Don't auto-page while searching — more data arriving
-              // off-screen wouldn't change the visible (searched) results.
-              // A role filter, by contrast, SHOULD keep paging: matches
-              // for it may live on pages that haven't loaded yet.
-              if (!query.trim() && hasMore && !loadingMore) loadMore();
+              // Search results are paged by the server too, so keep paging
+              // while searching (and under a role filter).
+              if (hasMore && !loadingMore) loadMore();
             }}
             ListEmptyComponent={
               <Text style={[styles.emptyText, { color: colors.onSurfaceVariant }]}>
                 {query.trim()
-                  ? 'No loaded users match your search.'
+                  ? 'No users match your search.'
                   : roleFilterActive
                     ? loadingMore || hasMore
                       ? `No ${activeTabLabel.toLowerCase()} users in the pages loaded so far.`
@@ -182,13 +172,11 @@ export default function UsersListScreen() {
             ListFooterComponent={
               <>
                 {renderFooter()}
-                {!query.trim() && (
-                  <Text style={[styles.countFooter, { color: colors.onSurfaceVariant }]}>
-                    {roleFilterActive
-                      ? `${users.length} ${activeTabLabel.toLowerCase()} in ${allUsers.length} of ${totalCount} loaded`
-                      : `Showing ${allUsers.length} of ${totalCount}`}
-                  </Text>
-                )}
+                <Text style={[styles.countFooter, { color: colors.onSurfaceVariant }]}>
+                  {roleFilterActive
+                    ? `${users.length} ${activeTabLabel.toLowerCase()} in ${allUsers.length} of ${totalCount} loaded`
+                    : `Showing ${allUsers.length} of ${totalCount}${query.trim() ? ' matches' : ''}`}
+                </Text>
               </>
             }
             renderItem={({ item }) => <UserRow user={item} colors={colors} />}

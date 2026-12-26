@@ -48,6 +48,7 @@ import { LiveLogistics, LogisticsItem } from "@/components/home/LiveLogistics";
 import { PanicProtocol } from "@/components/home/PanicProtocol";
 import { FontFamily, Radius, Spacing } from "@/constants/theme";
 import { useAdminOrdersWS } from "@/context/AdminOrdersWebSocketContext";
+import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useDashboardStats } from "@/hooks/useDashboardStats";
 
@@ -80,6 +81,10 @@ const LOGISTICS: LogisticsItem[] = [
 ];
 
 export default function HomeScreen() {
+  // Same source the Profile page reads. Fallback matches its "Admin" default
+  // (the login fallback profile) when the profile has no name.
+  const { user } = useAuth();
+  const adminName = user?.name?.trim() || "Admin";
   const { colors } = useTheme();
   const { dashboard } = useAdminOrdersWS();
   const {
@@ -93,8 +98,8 @@ export default function HomeScreen() {
   return (
     <ScreenWrapper noPadding>
       <Header
-        adminName="Smith"
-        avatarUri="https://lh3.googleusercontent.com/aida-public/AB6AXuClnpuEkERs3otQ5_fyuuajmhWVukNk_qf5tdVUzM4GwH9X8mXMnQ8Bxf2uX0ISNLp6uMdN7GX7jD_mTMPkF61a2KnsUps7qjJpCzsvFj9xCSAbOIgyb3-jPPfaZ-wuPbvVGB7JZt9Pws3F1d3epAjUUMmYE13YLBraJ35RM1Ptyumlf1EMXVZ9Z89si3LOOnwSKoMn_DuVCCGF6AzPpqqXo5EpUStiKOXh5EIsKtmZPFYMFkBcVsuFCALw4C1mNhJuZQUobrzKQATy"
+        adminName={adminName}
+        avatarUri={user?.avatarUri || undefined}
         onNotificationPress={() => router.push("/notifications" as any)}
         onAvatarPress={() => router.push("/profile")}
       />

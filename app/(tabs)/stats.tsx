@@ -439,12 +439,12 @@ export default function StatsScreen() {
             </Text>
           </View>
 
-          {RESTAURANT_AD_PERFORMANCE.map((r, i) => (
+          {RESTAURANT_AD_PERFORMANCE.slice(0, 3).map((r, i) => (
             <View
               key={r.id}
               style={[
                 styles.sellerRow,
-                i < RESTAURANT_AD_PERFORMANCE.length - 1 && {
+                i < Math.min(RESTAURANT_AD_PERFORMANCE.length, 3) - 1 && {
                   borderBottomWidth: 1,
                   borderBottomColor: isDark
                     ? "rgba(255,255,255,0.05)"

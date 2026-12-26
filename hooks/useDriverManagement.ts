@@ -14,6 +14,12 @@
  * loads more manually. (Accurate TOTALS of what's waiting come from the
  * dashboard stats, not from counting loaded rows.)
  *
+ * ── Search (SERVER-SIDE) ──
+ * useDriverManagement(search) sends the typed text to the server (debounced)
+ * and re-fetches from offset 0, so drivers on unloaded pages are found. The
+ * review filters above still narrow whatever the server returns. Stale
+ * responses from an earlier search are discarded. See services/searchConfig.ts.
+ *
  * ── patchDriver ──
  * The review sheet changes a driver (approved, status, one fewer pending
  * document). It calls patchDriver(id, patch) so the list row updates
@@ -24,6 +30,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { fetchDriversPage, AppDataApiError } from '@/services/appDataApi';
+import {
+  normalizeSearch,
+  SEARCH_DEBOUNCE_MS,
+  warnIfSearchIgnored,
+} from '@/services/searchConfig';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { ManagedDriver } from '@/types/driverManagement';
 import { isActive, isApproved, needsReview } from '@/utils/drivers';
 
@@ -65,7 +77,7 @@ function mergeDrivers(existing: ManagedDriver[], incoming: ManagedDriver[]): Man
   return [...existing, ...deduped];
 }
 
-export function useDriverManagement() {
+export function useDriverManagement(search: string = '') {
   const { tokens, isAuthenticated } = useAuth();
 
   const [allDrivers, setAllDrivers] = useState<ManagedDriver[]>([]);
@@ -76,35 +88,73 @@ export function useDriverManagement() {
   const [hasMore, setHasMore] = useState(true);
   const [filter, setFilter] = useState<DriverFilter>('all');
 
+  const typed = normalizeSearch(search);
+  const debouncedSearch = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
+  /** True from the first keystroke until the matching results are in. */
+  const searchPending = typed !== debouncedSearch;
+
+  // Token read via a ref: its 5-minute rotation must not reset the list.
+  const tokenRef = useRef<string | undefined>(tokens?.accessToken);
+  useEffect(() => {
+    tokenRef.current = tokens?.accessToken;
+  }, [tokens]);
+
   const inFlightRef = useRef(false);
   const autoPagesRef = useRef(0);
+  const requestRef = useRef(0);
+  const shownSearchRef = useRef('');
+  const unfilteredCountRef = useRef<number | null>(null);
 
   const load = useCallback(async (offset: number, append: boolean) => {
-    if (!isAuthenticated || !tokens?.accessToken) {
+    const token = tokenRef.current;
+    if (!isAuthenticated || !token) {
       console.log(`${LOG_TAG} ⏸️ Not authenticated — skipping fetch`);
       return;
     }
-    if (inFlightRef.current) return;
+    if (append && inFlightRef.current) return;
+
+    const requestId = ++requestRef.current;
     inFlightRef.current = true;
 
-    append ? setLoadingMore(true) : setLoading(true);
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      if (shownSearchRef.current !== debouncedSearch) {
+        shownSearchRef.current = debouncedSearch;
+        setAllDrivers([]);
+        setTotalCount(0);
+        setHasMore(true);
+      }
+      setLoadingMore(false);
+      setLoading(true);
+    }
     setError(null);
 
     try {
-      const page = await fetchDriversPage(tokens.accessToken, { limit: PAGE_SIZE, offset });
+      const page = await fetchDriversPage(token, { limit: PAGE_SIZE, offset, search: debouncedSearch });
+      if (requestId !== requestRef.current) return; // superseded
+
       setAllDrivers((prev) => (append ? mergeDrivers(prev, page.results) : page.results));
       setTotalCount(page.count);
       setHasMore(page.next !== null);
+
+      if (!debouncedSearch) unfilteredCountRef.current = page.count;
+      else warnIfSearchIgnored(LOG_TAG, debouncedSearch, unfilteredCountRef.current, page.count);
     } catch (err) {
+      if (requestId !== requestRef.current) return;
       const message = err instanceof AppDataApiError ? err.message : 'Failed to load drivers';
       console.error(`${LOG_TAG} ❌`, message);
       setError(message);
     } finally {
-      append ? setLoadingMore(false) : setLoading(false);
-      inFlightRef.current = false;
+      if (requestId === requestRef.current) {
+        if (append) setLoadingMore(false);
+        else setLoading(false);
+        inFlightRef.current = false;
+      }
     }
-  }, [isAuthenticated, tokens]);
+  }, [isAuthenticated, debouncedSearch]);
 
+  // Runs on mount and again whenever the (debounced) search changes.
   useEffect(() => {
     load(0, false);
   }, [load]);
@@ -157,5 +207,6 @@ export function useDriverManagement() {
     loadMore,
     refresh,
     patchDriver,
+    searchPending,
   };
 }

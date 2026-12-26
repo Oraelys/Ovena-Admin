@@ -8,6 +8,7 @@
  * dedicated error class).
  */
 
+import { appendSearch } from '@/services/searchConfig';
 import { AdminAppUser, PaginatedResponse } from '@/types/appData';
 
 const BASE_URL = 'https://ovena-backend-production.up.railway.app';
@@ -26,9 +27,11 @@ export class AdminUsersApiError extends Error {
 export async function fetchAdminUsers(
   offset: number,
   accessToken: string,
-  limit: number = PAGE_SIZE
+  limit: number = PAGE_SIZE,
+  /** Free-text query, sent to the server (see services/searchConfig.ts). */
+  search?: string,
 ): Promise<PaginatedResponse<AdminAppUser>> {
-  const endpoint = `/api/admin/users/?limit=${limit}&offset=${offset}`;
+  const endpoint = appendSearch(`/api/admin/users/?limit=${limit}&offset=${offset}`, search);
 
   const res = await fetch(`${BASE_URL}${endpoint}`, {
     headers: { Authorization: `Bearer ${accessToken}` },

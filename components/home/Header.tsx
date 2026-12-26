@@ -18,6 +18,7 @@ import {
   StyleSheet,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/context/ThemeContext';
 import { Spacing, Radius, FontFamily } from '@/constants/theme';
 
@@ -38,13 +39,16 @@ function usePressScale(toValue = 0.95) {
 
 export function Header({ adminName, avatarUri, onNotificationPress, onAvatarPress }: HeaderProps) {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const bell   = usePressScale();
   const avatar = usePressScale();
 
   return (
     <View style={styles.wrapper}>
-      {/* ── Top app bar ── */}
-      <View style={[styles.topBar, { backgroundColor: colors.surface + 'CC', borderBottomColor: colors.divider }]}>
+      {/* ── Top app bar ── the Home screen opts out of ScreenWrapper's top
+          padding, so the status-bar inset is applied here, inside the bar's
+          own background, so the bar tint runs up behind the status bar. */}
+      <View style={[styles.topBar, { paddingTop: insets.top, height: 56 + insets.top, backgroundColor: colors.surface + 'CC', borderBottomColor: colors.divider }]}>
         <Text style={[styles.appName, { color: colors.primaryContainer }]}>Ovena Admin</Text>
         <Animated.View style={{ transform: [{ scale: bell.scale }] }}>
           <TouchableOpacity

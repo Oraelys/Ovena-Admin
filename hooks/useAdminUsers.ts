@@ -19,6 +19,13 @@
  * if a known chip never matches anything while an unexpected one appears,
  * the normalizeRole() output differs from KNOWN_ROLES here.
  *
+ * ── Search (SERVER-SIDE) ──
+ * useAdminUsers(search) sends the typed text to the server (debounced) and
+ * re-fetches from offset 0, so it finds users on pages that were never
+ * loaded. The role filter still runs client-side on top of those results.
+ * Responses from a superseded search are discarded, so a slow earlier
+ * request can't overwrite a newer one. See services/searchConfig.ts.
+ *
  * ── Dedupe on append ──
  * offset-based pagination against a live-changing user list can produce
  * overlapping pages — a user created or removed between page N and N+1
@@ -31,6 +38,12 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { AdminAppUser } from '@/types/appData';
 import { fetchAdminUsers, AdminUsersApiError } from '@/services/adminUsersApi';
+import {
+  normalizeSearch,
+  SEARCH_DEBOUNCE_MS,
+  warnIfSearchIgnored,
+} from '@/services/searchConfig';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { normalizeRole, ROLE_LABEL } from '@/utils/roles';
 
 const LOG_TAG = '[useAdminUsers]';
@@ -72,7 +85,7 @@ function mergeUsers(existing: AdminAppUser[], incoming: AdminAppUser[]): AdminAp
   return [...existing, ...deduped];
 }
 
-export function useAdminUsers() {
+export function useAdminUsers(search: string = '') {
   const { tokens, isAuthenticated } = useAuth();
 
   const [allUsers, setAllUsers] = useState<AdminAppUser[]>([]);
@@ -83,39 +96,78 @@ export function useAdminUsers() {
   const [hasMore, setHasMore] = useState(true);
   const [roleFilter, setRoleFilter] = useState<UserRoleFilter>('all');
 
+  const typed = normalizeSearch(search);
+  const debouncedSearch = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
+  /** True from the first keystroke until the matching results are in. */
+  const searchPending = typed !== debouncedSearch;
+
+  // The access token rotates every few minutes — read it through a ref so a
+  // rotation doesn't reset the list (and the admin's scroll / search).
+  const tokenRef = useRef<string | undefined>(tokens?.accessToken);
+  useEffect(() => {
+    tokenRef.current = tokens?.accessToken;
+  }, [tokens]);
+
   const inFlightRef = useRef(false);
   const autoPagesRef = useRef(0);
+  const requestRef = useRef(0);
+  const shownSearchRef = useRef('');
+  const unfilteredCountRef = useRef<number | null>(null);
 
   const load = useCallback(async (offset: number, append: boolean) => {
-    if (!isAuthenticated || !tokens?.accessToken) {
+    const token = tokenRef.current;
+    if (!isAuthenticated || !token) {
       console.log(`${LOG_TAG} ⏸️ Not authenticated — skipping fetch`);
       return;
     }
-    if (inFlightRef.current) return;
+    if (append && inFlightRef.current) return;
+
+    const requestId = ++requestRef.current;
     inFlightRef.current = true;
 
-    append ? setLoadingMore(true) : setLoading(true);
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      // A new search shows its own results, not the previous query's rows.
+      if (shownSearchRef.current !== debouncedSearch) {
+        shownSearchRef.current = debouncedSearch;
+        setAllUsers([]);
+        setTotalCount(0);
+        setHasMore(true);
+      }
+      setLoadingMore(false);
+      setLoading(true);
+    }
     setError(null);
 
     try {
-      console.log(`${LOG_TAG} 🌐 Fetching offset=${offset}`);
-      const page = await fetchAdminUsers(offset, tokens.accessToken);
+      console.log(`${LOG_TAG} 🌐 Fetching offset=${offset}${debouncedSearch ? ` search="${debouncedSearch}"` : ''}`);
+      const page = await fetchAdminUsers(offset, token, undefined, debouncedSearch);
+      if (requestId !== requestRef.current) return; // superseded
 
       setAllUsers((prev) => (append ? mergeUsers(prev, page.results) : page.results));
       setTotalCount(page.count);
       setHasMore(page.next !== null);
 
+      if (!debouncedSearch) unfilteredCountRef.current = page.count;
+      else warnIfSearchIgnored(LOG_TAG, debouncedSearch, unfilteredCountRef.current, page.count);
+
       console.log(`${LOG_TAG} ✅ Loaded ${page.results.length} users (offset=${offset}, total=${page.count}, hasMore=${page.next !== null})`);
     } catch (err) {
+      if (requestId !== requestRef.current) return;
       const message = err instanceof AdminUsersApiError ? err.message : 'Failed to load users';
       console.error(`${LOG_TAG} ❌`, message);
       setError(message);
     } finally {
-      append ? setLoadingMore(false) : setLoading(false);
-      inFlightRef.current = false;
+      if (requestId === requestRef.current) {
+        if (append) setLoadingMore(false);
+        else setLoading(false);
+        inFlightRef.current = false;
+      }
     }
-  }, [isAuthenticated, tokens]);
+  }, [isAuthenticated, debouncedSearch]);
 
+  // Runs on mount and again whenever the (debounced) search changes.
   useEffect(() => {
     load(0, false);
   }, [load]);
@@ -194,5 +246,6 @@ export function useAdminUsers() {
     hasMore,
     loadMore,
     refresh,
+    searchPending,
   };
 }

@@ -1,8 +1,9 @@
 /**
  * app/(tabs)/ops.tsx
  *
- * Operations tab landing screen. Four sections: Orders, Promotions, Push
- * Notifications, Banner Manager — each a card linking into app/ops/.
+ * Operations tab landing screen. Sections: Orders, Finance, Promotions, Push
+ * Notifications, Banner Manager, Food Classification (tags) — each a card
+ * linking into app/ops/.
  *
  * Orders card added — links to app/ops/orders/index.tsx, the full
  * (all-statuses) order management screen, as distinct from the Active
@@ -79,6 +80,14 @@ export default function OpsScreen() {
           title="Banner Manager"
           subtitle={`${activeBanners} active · upload, enable, disable, schedule`}
           onPress={() => router.push('/ops/banners' as any)}
+          colors={colors}
+        />
+
+        <OpsCard
+          icon="pricetags-outline"
+          title="Food Classification"
+          subtitle="Tag every business's food categories, and manage global tags and tag groups"
+          onPress={() => router.push('/ops/tags' as any)}
           colors={colors}
         />
       </ScrollView>

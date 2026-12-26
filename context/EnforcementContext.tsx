@@ -41,9 +41,32 @@ interface EnforcementContextValue {
 
 const EnforcementContext = createContext<EnforcementContextValue | null>(null);
 
+const isId = (q: string) => /^\d+$/.test(q);
+
 export function EnforcementProvider({ children }: { children: React.ReactNode }) {
-  const penalties = useEnforcementList<Penalty>((t) => fetchPenalties(t), 'penalties');
-  const suspensions = useEnforcementList<Suspension>((t) => fetchSuspensions(t), 'suspensions');
+  // A number typed in a search box is an ID, and these endpoints filter on
+  // IDs server-side (?user_id=, ?business_id=). Anything else returns null →
+  // the screen matches text over the rows already loaded.
+  const penalties = useEnforcementList<Penalty>(
+    (t) => fetchPenalties(t),
+    'penalties',
+    async (t, q) => (isId(q) ? fetchPenalties(t, { user_id: Number(q) }) : null),
+  );
+  const suspensions = useEnforcementList<Suspension>(
+    (t) => fetchSuspensions(t),
+    'suspensions',
+    async (t, q) => {
+      if (!isId(q)) return null;
+      // The number could be a user or a business — ask for both, merge by id.
+      const n = Number(q);
+      const [byUser, byBusiness] = await Promise.all([
+        fetchSuspensions(t, { user_id: n }),
+        fetchSuspensions(t, { business_id: n }),
+      ]);
+      const seen = new Set<number>();
+      return [...byUser, ...byBusiness].filter((s) => (seen.has(s.id) ? false : (seen.add(s.id), true)));
+    },
+  );
   const bans = useEnforcementList<BanCluster>((t) => fetchIdentityBans(t), 'identity bans');
   const appeals = useEnforcementList<Appeal>((t) => fetchAppeals(t), 'appeals');
 
