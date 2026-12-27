@@ -1,0 +1,1410 @@
+diff --git a/app/ops/finance/index.tsx b/app/ops/finance/index.tsx
+index 50c7038..0214bd9 100644
+--- a/app/ops/finance/index.tsx
++++ b/app/ops/finance/index.tsx
+@@ -7,7 +7,15 @@
+  *     hooks/useFinanceDashboard — revenue (today / week / month), payouts
+  *     (pending / completed), platform earnings. Pull to refresh.
+  *
+- *  2. Finance actions, all wired through services/actionsApi.ts:
++ *  2. Payment gateways (Paystack + Korapay) — which gateway takes checkouts
++ *     and sends payouts, each gateway's mode / capabilities / masked keys,
++ *     the server's warnings, a routing switch (OWNER / ADMIN), and a bank-list
++ *     sync. See components/finance/PaymentGatewaysSection.tsx.
++ *
++ *  3. Withdrawals — a link to app/ops/finance/withdrawals.tsx, the payout list
++ *     with the gateway and transfer reference of every withdrawal.
++ *
++ *  4. Finance actions, all wired through services/actionsApi.ts:
+  *       - Credit a customer's wallet   (POST users/{id}/credit-wallet/)
+  *       - Look up + change a restaurant's commission rate
+  *         (GET/POST employees/businesses/{id}/commission/)
+@@ -23,6 +31,7 @@
+  */
+ 
+ import React, { useCallback, useState } from 'react';
++import { Ionicons } from '@expo/vector-icons';
+ import {
+   ActivityIndicator,
+   Alert,
+@@ -34,15 +43,17 @@ import {
+   TextInput,
+   View,
+ } from 'react-native';
+-import { Stack } from 'expo-router';
++import { Stack, router } from 'expo-router';
+ 
+ import { BusinessIdField, UserIdField } from '@/components/enforcement/pickers';
++import { PaymentGatewaysSection } from '@/components/finance/PaymentGatewaysSection';
+ import ScreenWrapper from '@/components/ScreenWrapper';
+ import { Skeleton } from '@/components/Skeleton';
+ import { useTheme } from '@/context/ThemeContext';
+ import { useAuth } from '@/context/AuthContext';
+ import { Spacing, Radius, FontFamily } from '@/constants/theme';
+ import { useFinanceDashboard } from '@/hooks/useFinanceDashboard';
++import { usePaymentGateways } from '@/hooks/usePaymentGateways';
+ import {
+   creditUserWallet,
+   fetchBusinessCommission,
+@@ -80,6 +91,7 @@ export default function FinanceScreen() {
+   const { colors } = useTheme();
+   const { data, loading, refreshing, error, forbidden, refresh, reload } =
+     useFinanceDashboard();
++  const gateways = usePaymentGateways();
+ 
+   return (
+     <ScreenWrapper>
+@@ -88,7 +100,15 @@ export default function FinanceScreen() {
+         contentContainerStyle={styles.content}
+         showsVerticalScrollIndicator={false}
+         keyboardShouldPersistTaps="handled"
+-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
++        refreshControl={
++          <RefreshControl
++            refreshing={refreshing || gateways.refreshing}
++            onRefresh={() => {
++              refresh();
++              gateways.refresh();
++            }}
++          />
++        }
+       >
+         {loading ? (
+           <DashboardSkeleton />
+@@ -110,6 +130,28 @@ export default function FinanceScreen() {
+           <Dashboard data={data} colors={colors} />
+         ) : null}
+ 
++        <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>Payment gateways</Text>
++        <PaymentGatewaysSection state={gateways} />
++
++        <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>Withdrawals</Text>
++        <Pressable
++          onPress={() => router.push('/ops/finance/withdrawals' as any)}
++          style={({ pressed }) => [
++            styles.card,
++            styles.linkCard,
++            { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle, opacity: pressed ? 0.85 : 1 },
++          ]}
++        >
++          <Ionicons name="wallet-outline" size={22} color={colors.onSurface} />
++          <View style={{ flex: 1, gap: 2 }}>
++            <Text style={[styles.cardTitle, { color: colors.onSurface }]}>All withdrawals</Text>
++            <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>
++              Every payout, with the gateway that sent it and its transfer reference.
++            </Text>
++          </View>
++          <Ionicons name="chevron-forward" size={18} color={colors.onSurfaceVariant} />
++        </Pressable>
++
+         <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>Actions</Text>
+         <CreditWalletCard colors={colors} onSuccess={refresh} />
+         <CommissionCard colors={colors} />
+@@ -387,7 +429,7 @@ function CommissionCard({ colors }: { colors: Colors }) {
+       try {
+         const c = await fetchBusinessCommission(id, tokens.accessToken);
+         setLoaded(c);
+-        setRateInput(c.commission_rate);
++        setRateInput(String(c.commission_rate));
+       } catch (err) {
+         console.error(`${LOG_TAG} ❌ commission lookup failed`, err);
+         setLoaded(null);
+@@ -426,7 +468,7 @@ function CommissionCard({ colors }: { colors: Colors }) {
+         Number(rate).toFixed(2),
+         tokens.accessToken,
+       );
+-      setSavedMsg(res.detail);
++      setSavedMsg(res.detail ?? null);
+       await lookup(String(loaded.business_id)); // re-fetch so the UI shows server truth
+     } catch (err) {
+       console.error(`${LOG_TAG} ❌ commission update failed`, err);
+@@ -563,6 +605,7 @@ const inputStyle = (colors: Colors) => [
+ 
+ const styles = StyleSheet.create({
+   content: { gap: Spacing.md, paddingBottom: Spacing.xl, paddingHorizontal: Spacing.gutter },
++  linkCard: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
+   sectionTitle: { fontFamily: FontFamily.heading, fontSize: 16, fontWeight: '700', marginTop: Spacing.sm },
+   row: { flexDirection: 'row', justifyContent: 'space-between', gap: Spacing.sm },
+   inlineRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
+diff --git a/app/ops/finance/withdrawals.tsx b/app/ops/finance/withdrawals.tsx
+new file mode 100644
+index 0000000..c7f501f
+--- /dev/null
++++ b/app/ops/finance/withdrawals.tsx
+@@ -0,0 +1,225 @@
++/**
++ * app/ops/finance/withdrawals.tsx
++ *
++ * Withdrawals — GET /api/admin/withdrawals/ (paged) and /{id}/ (detail).
++ *
++ * Payouts can now go through Paystack OR Korapay, so every row shows which
++ * gateway carried it and the gateway-neutral transfer reference / code
++ * (`provider_transfer_ref`, `provider_transfer_code` — older rows fall back
++ * to their paystack_* fields, see utils/payments.ts).
++ *
++ *   - Filters: Provider and Status chips, built from the rows loaded so far.
++ *     The endpoint documents no filter or search parameters, so these narrow
++ *     what's loaded; scroll to load more.
++ *   - Tap a row for every field. Opening a row also re-fetches that one
++ *     withdrawal, so a transfer that's still processing shows its latest
++ *     status and references.
++ *   - Read-only: payouts are batched and sent by the backend.
++ */
++
++import React, { useEffect, useMemo, useState } from 'react';
++import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
++import { useSafeAreaInsets } from 'react-native-safe-area-context';
++
++import {
++  FilterChips,
++  ListState,
++  RecordRow,
++  RecordSheet,
++  ScreenHeader,
++} from '@/components/enforcement/ui';
++import ScreenWrapper from '@/components/ScreenWrapper';
++import { RowSkeletons } from '@/components/tags/Skeletons';
++import { FontFamily, Spacing } from '@/constants/theme';
++import { useAuth } from '@/context/AuthContext';
++import { useTheme } from '@/context/ThemeContext';
++import { usePagedTagList } from '@/hooks/usePagedTagList';
++import { fetchWithdrawal, fetchWithdrawalsPage } from '@/services/appDataApi';
++import { Withdrawal } from '@/types/appData';
++import { humanize } from '@/utils/drivers';
++import {
++  fmtDateTime,
++  formatNgn,
++  providerLabel,
++  withdrawalProvider,
++  withdrawalTransferCode,
++  withdrawalTransferRef,
++} from '@/utils/payments';
++
++const userLabel = (w: Withdrawal) => w.user?.email || w.user?.phone_number || (w.user ? `User #${w.user.id}` : '');
++
++export default function WithdrawalsScreen() {
++  const { colors } = useTheme();
++  const insets = useSafeAreaInsets();
++  const { tokens } = useAuth();
++  const list = usePagedTagList<Withdrawal>(fetchWithdrawalsPage, 'withdrawals');
++
++  const [provider, setProvider] = useState('all');
++  const [status, setStatus] = useState('all');
++  const [selectedId, setSelectedId] = useState<string | null>(null);
++  const [detail, setDetail] = useState<Withdrawal | null>(null);
++
++  // Chip options come from what's loaded.
++  const providers = useMemo(
++    () => Array.from(new Set(list.items.map(withdrawalProvider).filter((p): p is string => !!p))).sort(),
++    [list.items],
++  );
++  const statuses = useMemo(() => Array.from(new Set(list.items.map((w) => w.status))).sort(), [list.items]);
++
++  const filtered = useMemo(
++    () =>
++      list.items.filter(
++        (w) => (provider === 'all' || withdrawalProvider(w) === provider) && (status === 'all' || w.status === status),
++      ),
++    [list.items, provider, status],
++  );
++
++  const listItem = useMemo(() => list.items.find((w) => w.id === selectedId) ?? null, [list.items, selectedId]);
++
++  // Fresh copy of the opened withdrawal (status / references can change while it's processing).
++  const token = tokens?.accessToken;
++  useEffect(() => {
++    if (!selectedId || !token) return;
++    let cancelled = false;
++    fetchWithdrawal(selectedId, token)
++      .then((w) => {
++        if (!cancelled) setDetail(w);
++      })
++      .catch((err) => console.warn('[Withdrawals] ⚠️ detail fetch failed (showing the list row):', err instanceof Error ? err.message : err));
++    return () => {
++      cancelled = true;
++    };
++  }, [selectedId, token]);
++
++  const current = detail && detail.id === selectedId ? detail : listItem;
++
++  const record = useMemo(() => {
++    if (!current) return null;
++    const w = current;
++    const rec: Record<string, unknown> = {
++      provider: providerLabel(withdrawalProvider(w)),
++      status: humanize(w.status),
++      amount: formatNgn(w.amount_ngn),
++      user: userLabel(w) || '—',
++      batch_date: w.batch_date,
++      transfer_reference: withdrawalTransferRef(w),
++      transfer_code: withdrawalTransferCode(w),
++      recipient_code: w.paystack_recipient_code ?? null,
++      retries: `${w.retry_count} of ${w.max_retries}`,
++      failure_reason: w.failure_reason,
++      requested_at: fmtDateTime(w.requested_at),
++      processed_at: fmtDateTime(w.processed_at),
++      completed_at: fmtDateTime(w.completed_at),
++      strategy: w.strategy,
++      ledger_role: w.ledger_role,
++      idempotency_key: w.idempotency_key,
++      id: w.id,
++    };
++    return rec;
++  }, [current]);
++
++  const statusColor = (s: string) =>
++    s === 'completed' ? colors.success : s === 'failed' ? colors.error : colors.primaryContainer;
++
++  const showSkeleton = list.loading && list.items.length === 0;
++
++  return (
++    <ScreenWrapper>
++      <ScreenHeader
++        title="Withdrawals"
++        subtitle={showSkeleton ? 'Loading…' : `${list.items.length} of ${list.count} loaded`}
++      />
++
++      <View style={{ height: Spacing.sm }} />
++      <FilterChips<string>
++        options={[
++          { key: 'all', label: 'Any gateway' },
++          ...providers.map((p) => ({ key: p, label: providerLabel(p), count: list.items.filter((w) => withdrawalProvider(w) === p).length })),
++        ]}
++        value={provider}
++        onChange={setProvider}
++      />
++      <View style={{ height: Spacing.xs }} />
++      <FilterChips<string>
++        options={[
++          { key: 'all', label: 'Any status' },
++          ...statuses.map((s) => ({ key: s, label: humanize(s), count: list.items.filter((w) => w.status === s).length })),
++        ]}
++        value={status}
++        onChange={setStatus}
++      />
++
++      <FlatList
++        style={{ flex: 1 }}
++        data={showSkeleton ? [] : filtered}
++        keyExtractor={(w) => w.id}
++        contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + Spacing.xl }]}
++        ItemSeparatorComponent={() => <View style={{ height: Spacing.sm }} />}
++        refreshControl={<RefreshControl refreshing={false} onRefresh={list.refresh} />}
++        onEndReachedThreshold={0.4}
++        onEndReached={list.loadMore}
++        ListHeaderComponent={
++          showSkeleton ? (
++            <RowSkeletons count={6} />
++          ) : (
++            <ListState
++              loading={false}
++              error={list.error}
++              empty={!list.loading && filtered.length === 0}
++              emptyText={
++                list.items.length > 0
++                  ? 'No loaded withdrawals match these filters — scroll down to load more.'
++                  : 'No withdrawals yet.'
++              }
++              onRetry={list.refresh}
++            />
++          )
++        }
++        ListFooterComponent={
++          list.loadingMore ? (
++            <View style={{ marginTop: Spacing.sm }}>
++              <RowSkeletons count={2} />
++            </View>
++          ) : list.items.length > 0 ? (
++            <Text style={[styles.footer, { color: colors.onSurfaceVariant }]}>
++              {list.items.length} of {list.count}{list.hasMore ? ' — scroll for more' : ''}
++            </Text>
++          ) : null
++        }
++        renderItem={({ item }) => {
++          const prov = withdrawalProvider(item);
++          const ref = withdrawalTransferRef(item);
++          return (
++            <RecordRow
++              edge={statusColor(item.status)}
++              title={formatNgn(item.amount_ngn)}
++              subtitle={[userLabel(item), item.batch_date ? `Batch ${item.batch_date}` : '', ref ?? ''].filter(Boolean).join(' · ')}
++              pills={[
++                { label: humanize(item.status), color: statusColor(item.status) },
++                ...(prov ? [{ label: providerLabel(prov), color: colors.onSurfaceVariant }] : []),
++                ...(item.retry_count > 0 ? [{ label: `Retry ${item.retry_count}/${item.max_retries}`, color: colors.error }] : []),
++              ]}
++              onPress={() => {
++                setDetail(null);
++                setSelectedId(item.id);
++              }}
++            />
++          );
++        }}
++      />
++
++      <RecordSheet
++        visible={current !== null}
++        title={current ? formatNgn(current.amount_ngn) : ''}
++        subtitle={current ? `${providerLabel(withdrawalProvider(current))} · ${humanize(current.status)}` : undefined}
++        record={record}
++        onClose={() => setSelectedId(null)}
++      />
++    </ScreenWrapper>
++  );
++}
++
++const styles = StyleSheet.create({
++  listContent: { paddingHorizontal: Spacing.gutter, paddingTop: Spacing.sm, flexGrow: 1 },
++  footer: { fontFamily: FontFamily.body, fontSize: 11, textAlign: 'center', marginTop: Spacing.md },
++});
+diff --git a/components/finance/PaymentGatewaysSection.tsx b/components/finance/PaymentGatewaysSection.tsx
+new file mode 100644
+index 0000000..332f22e
+--- /dev/null
++++ b/components/finance/PaymentGatewaysSection.tsx
+@@ -0,0 +1,524 @@
++/**
++ * components/finance/PaymentGatewaysSection.tsx
++ *
++ * Finance → "Payment gateways" (Paystack + Korapay).
++ *
++ *   - Warnings from the server (e.g. checkout and payouts running in
++ *     different modes) are shown first, in red.
++ *   - ACTIVE ROUTING: which gateway takes new checkouts, which sends
++ *     payouts, and which runs subscriptions (read-only — the backend can't
++ *     switch that one). For OWNER / ADMIN, two selectors switch checkout and
++ *     payout independently. Only gateways that are CONFIGURED and support
++ *     that capability can be chosen. Applying is two steps — the confirm
++ *     spells out what changes and warns when the target runs in TEST mode or
++ *     when checkout and payouts would end up in different modes — because it
++ *     redirects real money immediately.
++ *   - One card per gateway: live / test mode, configured or not, what it can
++ *     do (checkout, payouts, subscriptions, saved cards), key modes with the
++ *     server-masked previews, mode mismatches, and the webhook / callback URLs.
++ *   - BANK LIST: runs GET /api/admin/banks/sync/ (Paystack's banks, plus
++ *     Korapay's codes where they differ).
++ *
++ * Data and refresh live in usePaymentGateways (owned by the Finance screen so
++ * pull-to-refresh reloads this too). The routing PATCH response's `config` is
++ * shown as the new config when it has gateways, otherwise the config is
++ * re-fetched.
++ */
++
++import { Ionicons } from '@expo/vector-icons';
++import React, { useMemo, useState } from 'react';
++import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
++
++import { ConfirmBar, PrimaryButton, SecondaryButton } from '@/components/enforcement/ui';
++import { Skeleton } from '@/components/Skeleton';
++import { FontFamily, Radius, Spacing } from '@/constants/theme';
++import { useAuth } from '@/context/AuthContext';
++import { useTheme } from '@/context/ThemeContext';
++import { useEnforcementAction } from '@/hooks/useEnforcementAction';
++import { PaymentGatewaysState } from '@/hooks/usePaymentGateways';
++import { syncBanks, updatePaymentRouting } from '@/services/actionsApi';
++import { PaymentGateway, PaymentGatewayConfig, UpdateRoutingPayload } from '@/types/finance';
++import { canChangePaymentRouting, providerLabel } from '@/utils/payments';
++import { withAlpha } from '@/utils/format';
++
++type Colors = ReturnType<typeof useTheme>['colors'];
++
++const CAPABILITIES: { key: keyof PaymentGateway['capabilities']; label: string }[] = [
++  { key: 'checkout', label: 'Checkout' },
++  { key: 'payouts', label: 'Payouts' },
++  { key: 'subscriptions', label: 'Subscriptions' },
++  { key: 'saved_cards', label: 'Saved cards' },
++];
++
++const hasGateways = (c: Partial<PaymentGatewayConfig> | undefined): c is PaymentGatewayConfig =>
++  !!c && !!c.active_routing && !!c.gateways && Object.keys(c.gateways).length > 0;
++
++// ════════════════════════════════════════════════════════════════════════════
++
++export function PaymentGatewaysSection({ state }: { state: PaymentGatewaysState }) {
++  const { colors } = useTheme();
++  const { config, loading, error, forbidden, reload } = state;
++
++  if (loading && !config) return <GatewaySkeleton colors={colors} />;
++
++  if (forbidden) {
++    return (
++      <Card colors={colors}>
++        <Text style={[styles.cardTitle, { color: colors.onSurface }]}>No access to payment gateways</Text>
++        <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>
++          Only owners, admins, supervisors and operations staff can view gateway settings.
++        </Text>
++      </Card>
++    );
++  }
++
++  if (error && !config) {
++    return (
++      <Card colors={colors}>
++        <Text style={[styles.cardTitle, { color: colors.onSurface }]}>Couldn&apos;t load payment gateways</Text>
++        <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>{error}</Text>
++        <View style={{ flexDirection: 'row' }}>
++          <SecondaryButton label="Try again" onPress={() => reload()} />
++        </View>
++      </Card>
++    );
++  }
++
++  if (!config) return null;
++
++  return (
++    <View style={{ gap: Spacing.md }}>
++      {config.warnings?.length > 0 && <Warnings warnings={config.warnings} colors={colors} />}
++      <RoutingCard config={config} state={state} colors={colors} />
++      {Object.values(config.gateways).map((g) => (
++        <GatewayCard key={g.provider} gateway={g} config={config} colors={colors} />
++      ))}
++      <BankSyncCard colors={colors} />
++    </View>
++  );
++}
++
++// ── warnings ────────────────────────────────────────────────────────────────
++
++function Warnings({ warnings, colors }: { warnings: string[]; colors: Colors }) {
++  return (
++    <View style={[styles.card, { borderColor: colors.error, backgroundColor: withAlpha(colors.error, '14') }]}>
++      <View style={styles.rowCenter}>
++        <Ionicons name="warning-outline" size={18} color={colors.error} />
++        <Text style={[styles.cardTitle, { color: colors.error }]}>
++          {warnings.length === 1 ? 'Warning' : `${warnings.length} warnings`}
++        </Text>
++      </View>
++      {warnings.map((w, i) => (
++        <Text key={i} style={[styles.helper, { color: colors.onSurface }]}>• {w}</Text>
++      ))}
++    </View>
++  );
++}
++
++// ── active routing + switch ─────────────────────────────────────────────────
++
++function RoutingCard({
++  config, state, colors,
++}: {
++  config: PaymentGatewayConfig;
++  state: PaymentGatewaysState;
++  colors: Colors;
++}) {
++  const { user } = useAuth();
++  const editable = canChangePaymentRouting(user?.role);
++  const action = useEnforcementAction();
++
++  const routing = config.active_routing;
++  const gateways = config.gateways;
++
++  // Working selection — only what the admin changed; everything else is "as is".
++  const [picked, setPicked] = useState<UpdateRoutingPayload>({});
++  const [confirming, setConfirming] = useState(false);
++  const [success, setSuccess] = useState<string | null>(null);
++
++  const checkout = picked.checkout_provider ?? routing.default_checkout_provider;
++  const payout = picked.payout_provider ?? routing.payout_provider;
++  const checkoutChanged = checkout !== routing.default_checkout_provider;
++  const payoutChanged = payout !== routing.payout_provider;
++  const dirty = checkoutChanged || payoutChanged;
++
++  const eligible = (cap: 'checkout' | 'payouts') =>
++    Object.values(gateways).filter((g) => g.configured && g.capabilities?.[cap]);
++
++  /** Everything the admin should know before real money is redirected. */
++  const caveats = useMemo(() => {
++    const out: string[] = [];
++    const co = gateways[checkout];
++    const po = gateways[payout];
++    if (checkoutChanged && co?.mode === 'test') {
++      out.push(`${providerLabel(checkout)} is in TEST mode — customers' checkout payments would not be real.`);
++    }
++    if (payoutChanged && po?.mode === 'test') {
++      out.push(`${providerLabel(payout)} is in TEST mode — payouts to riders and restaurants would not actually be sent.`);
++    }
++    if (co && po && co.mode !== po.mode) {
++      out.push(`Checkout would run in ${co.mode.toUpperCase()} mode while payouts run in ${po.mode.toUpperCase()} mode.`);
++    }
++    [checkoutChanged ? co : null, payoutChanged ? po : null].forEach((g) => {
++      if (g?.mode_mismatch) out.push(`${providerLabel(g.provider)}'s secret and public keys are from different modes.`);
++    });
++    return Array.from(new Set(out));
++  }, [gateways, checkout, payout, checkoutChanged, payoutChanged]);
++
++  const summary = [
++    checkoutChanged ? `Checkout: ${providerLabel(routing.default_checkout_provider)} → ${providerLabel(checkout)}` : null,
++    payoutChanged ? `Payouts: ${providerLabel(routing.payout_provider)} → ${providerLabel(payout)}` : null,
++  ].filter(Boolean) as string[];
++
++  const apply = async () => {
++    const body: UpdateRoutingPayload = {};
++    if (checkoutChanged) body.checkout_provider = checkout;
++    if (payoutChanged) body.payout_provider = payout;
++
++    const res = await action.run((t) => updatePaymentRouting(body, t), 'Could not switch the payment routing.');
++    if (!res) return;
++
++    setConfirming(false);
++    setPicked({});
++    setSuccess(res.detail || 'Payment gateway routing updated.');
++    if (hasGateways(res.config)) state.applyConfig(res.config);
++    else await state.reload(true); // the response's config is empty in the backend's own notes
++  };
++
++  return (
++    <Card colors={colors}>
++      <Text style={[styles.cardTitle, { color: colors.onSurface }]}>Active routing</Text>
++
++      <RouteRow label="Checkout" provider={routing.default_checkout_provider} gateways={gateways} colors={colors} />
++      <RouteRow label="Payouts" provider={routing.payout_provider} gateways={gateways} colors={colors} />
++      <RouteRow
++        label="Subscriptions"
++        provider={routing.subscriptions_provider}
++        gateways={gateways}
++        colors={colors}
++        note="Can't be switched here"
++      />
++
++      {!!success && (
++        <View style={styles.rowCenter}>
++          <Ionicons name="checkmark-circle" size={16} color={colors.success} />
++          <Text style={[styles.helper, { color: colors.success, flex: 1 }]}>{success}</Text>
++        </View>
++      )}
++
++      {!editable ? (
++        <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>
++          Only owners and admins can change payment routing.
++        </Text>
++      ) : (
++        <>
++          <Text style={[styles.label, { color: colors.onSurfaceVariant }]}>SWITCH CHECKOUT TO</Text>
++          <ProviderPills
++            options={eligible('checkout')}
++            value={checkout}
++            colors={colors}
++            disabled={action.busy || confirming}
++            onChange={(p) => { setSuccess(null); setPicked((s) => ({ ...s, checkout_provider: p })); }}
++          />
++          <Text style={[styles.label, { color: colors.onSurfaceVariant }]}>SWITCH PAYOUTS TO</Text>
++          <ProviderPills
++            options={eligible('payouts')}
++            value={payout}
++            colors={colors}
++            disabled={action.busy || confirming}
++            onChange={(p) => { setSuccess(null); setPicked((s) => ({ ...s, payout_provider: p })); }}
++          />
++          <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>
++            Only configured gateways that support the capability are listed.
++          </Text>
++
++          {dirty && !confirming && (
++            <View style={styles.buttons}>
++              <SecondaryButton label="Reset" onPress={() => { setPicked({}); action.clearError(); }} />
++              <PrimaryButton label="Apply…" onPress={() => { setSuccess(null); setConfirming(true); }} />
++            </View>
++          )}
++
++          {dirty && confirming && (
++            <View style={[styles.confirmBox, { borderColor: caveats.length ? colors.error : colors.borderSubtle }]}>
++              {summary.map((line) => (
++                <Text key={line} style={[styles.confirmLine, { color: colors.onSurface }]}>{line}</Text>
++              ))}
++              {caveats.map((c) => (
++                <View key={c} style={styles.rowStart}>
++                  <Ionicons name="warning-outline" size={15} color={colors.error} style={{ marginTop: 1 }} />
++                  <Text style={[styles.helper, { color: colors.error, flex: 1 }]}>{c}</Text>
++                </View>
++              ))}
++              <ConfirmBar
++                message="This takes effect immediately for new payments and payouts."
++                confirmLabel="Switch now"
++                danger={caveats.length > 0}
++                busy={action.busy}
++                error={action.error}
++                onConfirm={apply}
++                onCancel={() => { setConfirming(false); action.clearError(); }}
++              />
++            </View>
++          )}
++        </>
++      )}
++    </Card>
++  );
++}
++
++function RouteRow({
++  label, provider, gateways, colors, note,
++}: {
++  label: string;
++  provider: string;
++  gateways: Record<string, PaymentGateway>;
++  colors: Colors;
++  note?: string;
++}) {
++  const g = gateways[provider];
++  return (
++    <View style={[styles.routeRow, { borderTopColor: colors.borderSubtle }]}>
++      <View style={{ flex: 1 }}>
++        <Text style={[styles.routeLabel, { color: colors.onSurfaceVariant }]}>{label}</Text>
++        {!!note && <Text style={[styles.note, { color: colors.onSurfaceVariant }]}>{note}</Text>}
++      </View>
++      <Text style={[styles.routeProvider, { color: colors.onSurface }]}>{providerLabel(provider)}</Text>
++      {!!g && <ModeBadge mode={g.mode} colors={colors} />}
++    </View>
++  );
++}
++
++function ProviderPills({
++  options, value, onChange, disabled, colors,
++}: {
++  options: PaymentGateway[];
++  value: string;
++  onChange: (provider: string) => void;
++  disabled: boolean;
++  colors: Colors;
++}) {
++  if (options.length === 0) {
++    return <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>No configured gateway supports this.</Text>;
++  }
++  return (
++    <View style={styles.pills}>
++      {options.map((g) => {
++        const on = g.provider === value;
++        return (
++          <Pressable
++            key={g.provider}
++            disabled={disabled}
++            onPress={() => onChange(g.provider)}
++            style={[
++              styles.pill,
++              { borderColor: on ? colors.primaryContainer : colors.borderSubtle, backgroundColor: on ? colors.primaryContainer : colors.surface, opacity: disabled ? 0.6 : 1 },
++            ]}
++          >
++            <Text style={[styles.pillText, { color: on ? colors.onPrimaryContainer : colors.onSurface }]}>
++              {providerLabel(g.provider)} · {g.mode}
++            </Text>
++          </Pressable>
++        );
++      })}
++    </View>
++  );
++}
++
++// ── one gateway ─────────────────────────────────────────────────────────────
++
++function GatewayCard({
++  gateway: g, config, colors,
++}: {
++  gateway: PaymentGateway;
++  config: PaymentGatewayConfig;
++  colors: Colors;
++}) {
++  const r = config.active_routing;
++  const roles = [
++    r.default_checkout_provider === g.provider ? 'Checkout' : null,
++    r.payout_provider === g.provider ? 'Payouts' : null,
++    r.subscriptions_provider === g.provider ? 'Subscriptions' : null,
++  ].filter(Boolean) as string[];
++
++  return (
++    <Card colors={colors}>
++      <View style={styles.headRow}>
++        <Text style={[styles.cardTitle, { color: colors.onSurface, flex: 1 }]}>{providerLabel(g.provider)}</Text>
++        {!g.configured ? (
++          <Badge label="NOT CONFIGURED" color={colors.error} />
++        ) : (
++          <ModeBadge mode={g.mode} colors={colors} />
++        )}
++      </View>
++
++      <Text style={[styles.helper, { color: roles.length ? colors.primaryContainer : colors.onSurfaceVariant }]}>
++        {roles.length ? `Active for: ${roles.join(' · ')}` : 'Not currently used for anything'}
++      </Text>
++
++      {g.mode_mismatch && (
++        <View style={styles.rowStart}>
++          <Ionicons name="warning-outline" size={15} color={colors.error} style={{ marginTop: 1 }} />
++          <Text style={[styles.helper, { color: colors.error, flex: 1 }]}>
++            Secret key is {g.secret_key_mode}, public key is {g.public_key_mode} — fix the keys on the server.
++          </Text>
++        </View>
++      )}
++
++      <View style={styles.pills}>
++        {CAPABILITIES.map(({ key, label }) => {
++          const on = !!g.capabilities?.[key];
++          return (
++            <View
++              key={key}
++              style={[styles.capChip, { borderColor: colors.borderSubtle, opacity: on ? 1 : 0.55 }]}
++            >
++              <Ionicons
++                name={on ? 'checkmark-circle' : 'close-circle-outline'}
++                size={14}
++                color={on ? colors.success : colors.onSurfaceVariant}
++              />
++              <Text style={[styles.capText, { color: colors.onSurface }]}>{label}</Text>
++            </View>
++          );
++        })}
++      </View>
++
++      <KeyRow label="Secret key" value={g.secret_key_preview} mode={g.secret_key_mode} colors={colors} />
++      <KeyRow label="Public key" value={g.public_key_preview} mode={g.public_key_mode} colors={colors} />
++      <UrlRow label="Webhook URL" value={g.webhook_url} colors={colors} />
++      <UrlRow label="Callback URL" value={g.callback_url} colors={colors} />
++    </Card>
++  );
++}
++
++function KeyRow({ label, value, mode, colors }: { label: string; value: string; mode: string; colors: Colors }) {
++  return (
++    <View style={styles.kvRow}>
++      <Text style={[styles.kvLabel, { color: colors.onSurfaceVariant }]}>{label}</Text>
++      <Text style={[styles.mono, { color: colors.onSurface, flex: 1 }]} numberOfLines={1}>{value || '—'}</Text>
++      {!!mode && <ModeBadge mode={mode} colors={colors} small />}
++    </View>
++  );
++}
++
++function UrlRow({ label, value, colors }: { label: string; value: string; colors: Colors }) {
++  return (
++    <View style={{ gap: 2 }}>
++      <Text style={[styles.kvLabel, { color: colors.onSurfaceVariant }]}>{label}</Text>
++      <Text style={[styles.mono, { color: colors.onSurface }]} selectable>{value || '—'}</Text>
++    </View>
++  );
++}
++
++// ── bank sync ───────────────────────────────────────────────────────────────
++
++function BankSyncCard({ colors }: { colors: Colors }) {
++  const action = useEnforcementAction();
++  const [result, setResult] = useState<string | null>(null);
++
++  const sync = async () => {
++    setResult(null);
++    const res = await action.run((t) => syncBanks(t), 'Could not sync the bank list.');
++    if (res) setResult(res.detail || 'Successfully synced banks.');
++  };
++
++  return (
++    <Card colors={colors}>
++      <Text style={[styles.cardTitle, { color: colors.onSurface }]}>Bank list</Text>
++      <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>
++        Pulls Paystack&apos;s banks and, when both Korapay keys are configured, fills in Korapay&apos;s bank code
++        wherever it differs. Safe to run again.
++      </Text>
++      {!!result && (
++        <View style={styles.rowCenter}>
++          <Ionicons name="checkmark-circle" size={16} color={colors.success} />
++          <Text style={[styles.helper, { color: colors.success, flex: 1 }]}>{result}</Text>
++        </View>
++      )}
++      {!!action.error && <Text style={[styles.helper, { color: colors.error }]}>{action.error}</Text>}
++      <View style={{ flexDirection: 'row' }}>
++        <SecondaryButton label={action.busy ? 'Syncing…' : 'Sync banks'} icon="sync-outline" onPress={sync} disabled={action.busy} />
++        {action.busy && <ActivityIndicator style={{ marginLeft: Spacing.sm }} color={colors.onSurfaceVariant} />}
++      </View>
++    </Card>
++  );
++}
++
++// ── small pieces ────────────────────────────────────────────────────────────
++
++function Card({ colors, children }: { colors: Colors; children: React.ReactNode }) {
++  return (
++    <View style={[styles.card, { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle }]}>
++      {children}
++    </View>
++  );
++}
++
++function Badge({ label, color, small }: { label: string; color: string; small?: boolean }) {
++  return (
++    <View style={[styles.badge, { backgroundColor: withAlpha(color, '22') }, small && { paddingVertical: 1 }]}>
++      <Text style={[styles.badgeText, { color }, small && { fontSize: 9 }]}>{label}</Text>
++    </View>
++  );
++}
++
++/** LIVE in green; TEST in the brand colour so it stands out as "not real money". */
++function ModeBadge({ mode, colors, small }: { mode: string; colors: Colors; small?: boolean }) {
++  const live = mode.toLowerCase() === 'live';
++  return <Badge label={mode.toUpperCase()} color={live ? colors.success : colors.primaryContainer} small={small} />;
++}
++
++function GatewaySkeleton({ colors }: { colors: Colors }) {
++  return (
++    <View style={{ gap: Spacing.md }}>
++      {[0, 1].map((i) => (
++        <View key={i} style={[styles.card, { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle }]}>
++          <Skeleton width="40%" height={16} />
++          <Skeleton width="85%" height={12} />
++          <Skeleton width="70%" height={12} />
++          <Skeleton width="55%" height={12} />
++        </View>
++      ))}
++    </View>
++  );
++}
++
++const styles = StyleSheet.create({
++  card: { borderWidth: 1, borderRadius: Radius.lg, padding: Spacing.md, gap: Spacing.xs },
++  cardTitle: { fontFamily: FontFamily.heading, fontSize: 16, fontWeight: '700' },
++  helper: { fontFamily: FontFamily.body, fontSize: 12, lineHeight: 17 },
++  note: { fontFamily: FontFamily.body, fontSize: 10 },
++  label: { fontFamily: FontFamily.mono, fontSize: 10, letterSpacing: 0.6, marginTop: Spacing.xs },
++  rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
++  rowStart: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
++  headRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
++  buttons: { flexDirection: 'row', gap: Spacing.sm, justifyContent: 'flex-end', marginTop: Spacing.xs },
++  confirmBox: { borderWidth: 1, borderRadius: Radius.md, padding: Spacing.sm, gap: Spacing.xs, marginTop: Spacing.xs },
++  confirmLine: { fontFamily: FontFamily.body, fontSize: 13, fontWeight: '700' },
++
++  routeRow: {
++    flexDirection: 'row', alignItems: 'center', gap: Spacing.sm,
++    borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: Spacing.xs + 2,
++  },
++  routeLabel: { fontFamily: FontFamily.body, fontSize: 13 },
++  routeProvider: { fontFamily: FontFamily.heading, fontSize: 14, fontWeight: '700' },
++
++  pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
++  pill: { borderWidth: 1, borderRadius: Radius.full, paddingVertical: 8, paddingHorizontal: 14 },
++  pillText: { fontFamily: FontFamily.body, fontSize: 12, fontWeight: '700' },
++
++  capChip: {
++    flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1,
++    borderRadius: Radius.full, paddingVertical: 4, paddingHorizontal: 10,
++  },
++  capText: { fontFamily: FontFamily.body, fontSize: 11, fontWeight: '600' },
++
++  kvRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs },
++  kvLabel: { fontFamily: FontFamily.mono, fontSize: 10, letterSpacing: 0.4, minWidth: 74 },
++  mono: { fontFamily: FontFamily.mono, fontSize: 11 },
++
++  badge: { borderRadius: Radius.full, paddingHorizontal: 8, paddingVertical: 2 },
++  badgeText: { fontFamily: FontFamily.body, fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
++});
+diff --git a/components/home/DashboardPanels.tsx b/components/home/DashboardPanels.tsx
+index 41bf355..138c9f0 100644
+--- a/components/home/DashboardPanels.tsx
++++ b/components/home/DashboardPanels.tsx
+@@ -25,6 +25,7 @@
+  * figures are shown as plain text instead.
+  */
+ 
++import { router } from 'expo-router';
+ import { Ionicons } from '@expo/vector-icons';
+ import React from 'react';
+ import { Pressable, StyleSheet, Text, View } from 'react-native';
+@@ -287,6 +288,7 @@ function buildAttentionItems(s: AdminDashboardStats): AttentionItem[] {
+           ? `${formatNgnCompact(amount)} waiting`
+           : undefined,
+       count: s.withdrawals.pending_or_processing_count,
++      onPress: () => router.push('/ops/finance/withdrawals' as any),
+     });
+   }
+   if (s.drivers) {
+diff --git a/hooks/usePagedTagList.ts b/hooks/usePagedTagList.ts
+index 6b410be..dde1043 100644
+--- a/hooks/usePagedTagList.ts
++++ b/hooks/usePagedTagList.ts
+@@ -1,7 +1,8 @@
+ /**
+  * hooks/usePagedTagList.ts
+  *
+- * An offset-paginated list from a tags endpoint (global tags, tag groups),
++ * An offset-paginated list from a tags endpoint (global tags, tag groups) —
++ * also used for withdrawals, whose rows have string (UUID) ids —
+  * with SERVER-SIDE search: the typed text is sent to the endpoint after a
+  * short pause and the list reloads from the first page, so a tag on a page
+  * that was never loaded can still be found. Scrolling to the end loads the
+@@ -28,7 +29,7 @@ import { TagPage } from '@/types/tags';
+ const PAGE_SIZE = 20;
+ const SEARCH_DEBOUNCE_MS = 400;
+ 
+-function mergeById<T extends { id: number }>(prev: T[], incoming: T[]): T[] {
++function mergeById<T extends { id: number | string }>(prev: T[], incoming: T[]): T[] {
+   const seen = new Set(prev.map((r) => r.id));
+   const merged = [...prev];
+   for (const row of incoming) {
+@@ -40,7 +41,7 @@ function mergeById<T extends { id: number }>(prev: T[], incoming: T[]): T[] {
+   return merged;
+ }
+ 
+-export function usePagedTagList<T extends { id: number }>(
++export function usePagedTagList<T extends { id: number | string }>(
+   fetchPage: (accessToken: string, params: ListParams) => Promise<TagPage<T>>,
+   label: string,
+   search: string = '',
+diff --git a/hooks/usePaymentGateways.ts b/hooks/usePaymentGateways.ts
+new file mode 100644
+index 0000000..124ee45
+--- /dev/null
++++ b/hooks/usePaymentGateways.ts
+@@ -0,0 +1,80 @@
++/**
++ * hooks/usePaymentGateways.ts
++ *
++ * Loads GET /api/admin/payments/gateways/ for the Finance screen's "Payment
++ * gateways" section: which gateway takes checkouts and payouts, each
++ * gateway's mode / capabilities / masked keys, and the server's warnings.
++ *
++ * Fetched on demand (role-gated: OWNER, ADMIN, SUPERVISOR, OPERATIONS), so a
++ * 403 only affects this section. `forbidden` is split from `error` so the UI
++ * can say "your role can't view this" instead of showing a failure.
++ *
++ * `applyConfig` lets the screen drop in the config returned by the routing
++ * PATCH without a second request. The access token is read through a ref —
++ * it rotates every few minutes and must not trigger a reload.
++ */
++
++import { useCallback, useEffect, useRef, useState } from 'react';
++
++import { useAuth } from '@/context/AuthContext';
++import { AppDataApiError, fetchPaymentGateways } from '@/services/appDataApi';
++import { PaymentGatewayConfig } from '@/types/finance';
++
++const LOG_TAG = '[usePaymentGateways]';
++
++export function usePaymentGateways() {
++  const { tokens } = useAuth();
++  const hasToken = !!tokens?.accessToken;
++  const tokenRef = useRef<string | undefined>(tokens?.accessToken);
++  useEffect(() => {
++    tokenRef.current = tokens?.accessToken;
++  });
++
++  const [config, setConfig] = useState<PaymentGatewayConfig | null>(null);
++  const [loading, setLoading] = useState(true);
++  const [refreshing, setRefreshing] = useState(false);
++  const [error, setError] = useState<string | null>(null);
++  const [forbidden, setForbidden] = useState(false);
++  const requestRef = useRef(0);
++
++  const load = useCallback(async (isRefresh = false) => {
++    const token = tokenRef.current;
++    if (!token) return;
++    const requestId = ++requestRef.current;
++    if (isRefresh) setRefreshing(true);
++    else setLoading(true);
++    setError(null);
++    setForbidden(false);
++
++    try {
++      const data = await fetchPaymentGateways(token);
++      if (requestId !== requestRef.current) return;
++      setConfig(data);
++    } catch (err) {
++      if (requestId !== requestRef.current) return;
++      if (err instanceof AppDataApiError && err.status === 403) {
++        console.warn(`${LOG_TAG} 🚫 403 — this admin's role can't view payment gateways`);
++        setForbidden(true);
++      } else {
++        const message = err instanceof Error ? err.message : 'Failed to load payment gateways';
++        console.error(`${LOG_TAG} ❌`, message);
++        setError(message);
++      }
++    } finally {
++      if (requestId === requestRef.current) {
++        if (isRefresh) setRefreshing(false);
++        else setLoading(false);
++      }
++    }
++  }, []);
++
++  useEffect(() => {
++    if (hasToken) load();
++  }, [hasToken, load]);
++
++  const refresh = useCallback(() => load(true), [load]);
++
++  return { config, loading, refreshing, error, forbidden, reload: load, refresh, applyConfig: setConfig };
++}
++
++export type PaymentGatewaysState = ReturnType<typeof usePaymentGateways>;
+diff --git a/services/actionsApi.ts b/services/actionsApi.ts
+index ec0ebda..113393a 100644
+--- a/services/actionsApi.ts
++++ b/services/actionsApi.ts
+@@ -70,6 +70,9 @@ import {
+   CreditWalletPayload,
+   CreditWalletResponse,
+   UpdateCommissionResponse,
++  BankSyncResponse,
++  UpdateRoutingPayload,
++  UpdateRoutingResponse,
+ } from "../types/finance";
+ import {
+   SendNotificationBody,
+@@ -684,7 +687,7 @@ class FinanceActionsApiError extends Error {
+ // surface as FinanceActionsApiError — the shared postOrPutJSON above throws
+ // CouponsActionsApiError, which would mislabel the origin of a finance error.
+ async function financeRequest<T>(
+-  method: "GET" | "POST",
++  method: "GET" | "POST" | "PATCH",
+   endpoint: string,
+   accessToken: string,
+   body?: Record<string, unknown>,
+@@ -725,10 +728,8 @@ async function financeRequest<T>(
+       `${LOG_TAG} ❌ Failed [${method} ${endpoint}]:`,
+       JSON.stringify(data, null, 2),
+     );
+-    const message =
+-      data?.message ??
+-      data?.detail ??
+-      `Request failed (${res.status}) for ${endpoint}`;
++    // message → detail → flattened DRF field errors → generic.
++    const message = enforcementErrorMessage(data, res.status, endpoint);
+     throw new FinanceActionsApiError(message, res.status, endpoint);
+   }
+ 
+@@ -763,6 +764,59 @@ export async function creditUserWallet(
+   return data;
+ }
+ 
++// ── PATCH /api/admin/payments/gateways/ ─────────────────────────────────────
++// Switches which gateway takes NEW checkouts and/or sends payouts. OWNER and
++// ADMIN only (a 403 for anyone else surfaces as the backend's own message).
++// A 400 comes back when the target gateway isn't configured or when neither
++// field is supplied. Takes effect immediately for real money, so the screen
++// confirms first; this function refuses an empty request itself.
++// ⚠️ The response's `config` is shown empty in the backend notes — callers
++// re-fetch the config when it has no gateways.
++export async function updatePaymentRouting(
++  payload: UpdateRoutingPayload,
++  accessToken: string,
++): Promise<UpdateRoutingResponse> {
++  const endpoint = "/api/admin/payments/gateways/";
++  const body: Record<string, unknown> = {};
++  if (payload.checkout_provider) body.checkout_provider = payload.checkout_provider;
++  if (payload.payout_provider) body.payout_provider = payload.payout_provider;
++  if (Object.keys(body).length === 0) {
++    throw new FinanceActionsApiError(
++      "Choose a checkout or payout provider to switch.",
++      400,
++      endpoint,
++    );
++  }
++
++  const data = await financeRequest<UpdateRoutingResponse>(
++    "PATCH",
++    endpoint,
++    accessToken,
++    body,
++  );
++  console.log(
++    `${LOG_TAG} ✅ Payment routing updated — response:`,
++    JSON.stringify({ detail: data.detail, updated: data.updated }),
++  );
++  return data;
++}
++
++// ── GET /api/admin/banks/sync/ ───────────────────────────────────────────────
++// A GET that DOES something: pulls Paystack's bank list into Bank and — when
++// both Korapay keys are configured — fills in Bank.korapay_code wherever
++// Korapay's code differs from Paystack's. Idempotent; response is just
++// { detail: "Successfully synced banks." }. Can take a few seconds (two
++// outbound calls), so callers show a spinner.
++export async function syncBanks(accessToken: string): Promise<BankSyncResponse> {
++  const data = await financeRequest<BankSyncResponse>(
++    "GET",
++    "/api/admin/banks/sync/",
++    accessToken,
++  );
++  console.log(`${LOG_TAG} 🏦 Banks synced — response:`, JSON.stringify(data));
++  return data;
++}
++
+ // ── GET /api/admin/employees/businesses/{business_id}/commission/ ──────────
+ export async function fetchBusinessCommission(
+   businessId: number | string,
+diff --git a/services/appDataApi.ts b/services/appDataApi.ts
+index aacc882..965a71f 100644
+--- a/services/appDataApi.ts
++++ b/services/appDataApi.ts
+@@ -54,7 +54,9 @@ import {
+   SuspensionFilters,
+ } from "../types/enforcement";
+ import { DriverDocument, ManagedDriver } from "../types/driverManagement";
+-import { FinanceDashboard } from "../types/finance";
++import { FinanceDashboard,
++  PaymentGatewayConfig,
++} from "../types/finance";
+ import { normalizeRole } from "../utils/roles";
+ 
+ const BASE_URL = "https://ovena-backend-production.up.railway.app";
+@@ -287,6 +289,82 @@ export async function fetchFinanceDashboard(
+   return data;
+ }
+ 
++// ── GET /api/admin/payments/gateways/ ────────────────────────────────────────
++//
++// Which payment gateway (Paystack / Korapay) takes checkouts and sends
++// payouts, plus each gateway's mode, capabilities and masked keys.
++// Roles: OWNER, ADMIN, SUPERVISOR, OPERATIONS — anyone else gets a 403
++// (hooks/usePaymentGateways turns that into a "no access" state). Fetched on
++// demand, not in the bootstrap. The matching PATCH is in actionsApi.ts.
++//
++// Key previews are already masked by the server, but the log still prints
++// only modes and routing, never the previews.
++export async function fetchPaymentGateways(
++  accessToken: string,
++): Promise<PaymentGatewayConfig> {
++  const endpoint = "/api/admin/payments/gateways/";
++  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
++  const data = await getJSON<PaymentGatewayConfig>(endpoint, accessToken);
++  console.log(
++    `${LOG_TAG} 🏦 payment gateways — routing:`,
++    JSON.stringify(data?.active_routing),
++    "| modes:",
++    JSON.stringify(
++      Object.fromEntries(
++        Object.entries(data?.gateways ?? {}).map(([k, g]) => [
++          k,
++          `${g.mode}${g.configured ? "" : " (not configured)"}`,
++        ]),
++      ),
++    ),
++    "| warnings:",
++    JSON.stringify(data?.warnings ?? []),
++  );
++  return data;
++}
++
++// ── GET /api/admin/withdrawals/ and /{withdrawal_id}/ ────────────────────────
++//
++// The bootstrap already loads page 1 of the list; the Withdrawals screen
++// (app/ops/finance/withdrawals.tsx) pages through it itself. Rows now carry
++// `provider`, `provider_transfer_code` and `provider_transfer_ref` next to the
++// older paystack_* fields. No filter / search params are documented, so none
++// are sent — the screen filters the loaded rows.
++export async function fetchWithdrawalsPage(
++  accessToken: string,
++  { limit = 20, offset = 0 }: { limit?: number; offset?: number; search?: string } = {},
++): Promise<PaginatedResponse<Withdrawal>> {
++  const endpoint = `/api/admin/withdrawals/?limit=${limit}&offset=${offset}`;
++  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
++  const page = await getJSON<PaginatedResponse<Withdrawal>>(endpoint, accessToken);
++  if (offset === 0) {
++    const first = page.results[0];
++    console.log(
++      `${LOG_TAG} 💸 withdrawals (${page.count} total) — first row provider fields:`,
++      JSON.stringify(
++        first
++          ? {
++              provider: first.provider,
++              provider_transfer_code: first.provider_transfer_code,
++              provider_transfer_ref: first.provider_transfer_ref,
++              paystack_transfer_ref: first.paystack_transfer_ref,
++            }
++          : null,
++      ),
++    );
++  }
++  return page;
++}
++
++export async function fetchWithdrawal(
++  withdrawalId: string,
++  accessToken: string,
++): Promise<Withdrawal> {
++  const endpoint = `/api/admin/withdrawals/${withdrawalId}/`;
++  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
++  return getJSON<Withdrawal>(endpoint, accessToken);
++}
++
+ // ── GET /api/admin/settings/ ─────────────────────────────────────────────────
+ //
+ // Platform settings (fees, order rules, maintenance mode). Open to any admin;
+diff --git a/types/appData.ts b/types/appData.ts
+index e1be2d3..4693e36 100644
+--- a/types/appData.ts
++++ b/types/appData.ts
+@@ -152,9 +152,16 @@ export interface Withdrawal {
+   batch_date: string; // date-only, e.g. "2026-07-18"
+   retry_count: number;
+   max_retries: number;
+-  paystack_transfer_code: string | null;
+-  paystack_transfer_ref: string | null;
+-  paystack_recipient_code: string | null;
++  /** Gateway that carries the transfer: "paystack" | "korapay". Added with
++   *  multi-gateway payouts — rows from before it may not have it. */
++  provider?: string | null;
++  provider_transfer_code?: string | null;
++  provider_transfer_ref?: string | null;
++  /** Legacy Paystack-only fields — still present on older rows. Read the
++   *  provider_* ones first (see utils/payments.ts). */
++  paystack_transfer_code?: string | null;
++  paystack_transfer_ref?: string | null;
++  paystack_recipient_code?: string | null;
+   ledger_role: string;
+   failure_reason: string | null;
+   requested_at: string;
+diff --git a/types/finance.ts b/types/finance.ts
+index db7919c..6b1822f 100644
+--- a/types/finance.ts
++++ b/types/finance.ts
+@@ -64,4 +64,82 @@ export interface UpdateCommissionResponse {
+   detail?: string;
+   business_id?: number;
+   commission_rate: string | number;
+-}
+\ No newline at end of file
++}
++
++// ── Payment gateways (multi-gateway: Paystack + Korapay) ────────────────────
++//
++//   GET   /api/admin/payments/gateways/   OWNER, ADMIN, SUPERVISOR, OPERATIONS
++//   PATCH /api/admin/payments/gateways/   OWNER, ADMIN only
++//
++// Shapes come from the backend's change notes (a worked example, not a live
++// capture) — keep an eye on the Metro "🏦" log the first time it's called.
++
++/** "paystack" | "korapay" today; left open for the next gateway. */
++export type PaymentProvider = string;
++
++export interface GatewayCapabilities {
++  checkout: boolean;
++  payouts: boolean;
++  /** Korapay can't do subscriptions or saved cards (yet). */
++  subscriptions: boolean;
++  saved_cards: boolean;
++}
++
++export interface PaymentGateway {
++  provider: PaymentProvider;
++  /** Both keys are set on the server. An unconfigured gateway can't be switched to. */
++  configured: boolean;
++  /** "live" | "test" — what the gateway is currently running in. */
++  mode: string;
++  capabilities: GatewayCapabilities;
++  secret_key_mode: string;
++  public_key_mode: string;
++  /** The secret and public key are from different modes. */
++  mode_mismatch: boolean;
++  /** Already masked by the server, e.g. "sk_live_****1234". */
++  secret_key_preview: string;
++  public_key_preview: string;
++  /** Can be a path ("/api/webhooks/korapay/") rather than a full URL. */
++  webhook_url: string;
++  callback_url: string;
++}
++
++export interface ActiveRouting {
++  /** Which gateway takes new customer payments. */
++  default_checkout_provider: PaymentProvider;
++  /** Which gateway sends withdrawals / payouts. */
++  payout_provider: PaymentProvider;
++  /** Read-only here — the PATCH can't change it. */
++  subscriptions_provider: PaymentProvider;
++}
++
++export interface PaymentGatewayConfig {
++  active_routing: ActiveRouting;
++  gateways: Record<string, PaymentGateway>;
++  /** Plain-English problems, e.g. "Mode mismatch between checkout (…) and payouts (…)". */
++  warnings: string[];
++}
++
++/** PATCH body — send one or both; at least one is required. */
++export interface UpdateRoutingPayload {
++  checkout_provider?: PaymentProvider;
++  payout_provider?: PaymentProvider;
++}
++
++export interface UpdateRoutingResponse {
++  detail: string;
++  updated: {
++    default_checkout_provider?: PaymentProvider;
++    payout_provider?: PaymentProvider;
++  };
++  /** The full config after the change. The backend's own example shows it
++   *  empty, so callers re-fetch when `config.gateways` has no entries. */
++  config?: Partial<PaymentGatewayConfig>;
++}
++
++// ── GET /api/admin/banks/sync/ ──────────────────────────────────────────────
++export interface BankSyncResponse {
++  /** "Successfully synced banks." */
++  detail?: string;
++}
++
+diff --git a/utils/payments.ts b/utils/payments.ts
+new file mode 100644
+index 0000000..e95fa9c
+--- /dev/null
++++ b/utils/payments.ts
+@@ -0,0 +1,70 @@
++/**
++ * utils/payments.ts
++ *
++ * Small helpers for the multi-gateway payment screens (Finance → Payment
++ * gateways, Finance → Withdrawals).
++ */
++
++import { Withdrawal } from '@/types/appData';
++import { fmtDate } from '@/utils/enforcement';
++
++/** "korapay" → "Korapay". Unknown / empty providers stay readable. */
++export function providerLabel(provider: string | null | undefined): string {
++  if (!provider) return '—';
++  const p = provider.trim();
++  return p ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : '—';
++}
++
++/**
++ * Whether the signed-in admin may CHANGE payment routing. The PATCH is
++ * OWNER / ADMIN only; the server is the real gate, this just avoids showing
++ * controls that can only fail. Unknown role labels (the login fallback says
++ * "Administrator") are given the benefit of the doubt.
++ */
++export function canChangePaymentRouting(role: string | null | undefined): boolean {
++  const r = (role ?? '').trim().toLowerCase();
++  if (!r) return true;
++  if (r === 'owner' || r.startsWith('admin')) return true;
++  if (['supervisor', 'operations', 'finance', 'manager', 'support'].some((x) => r.includes(x))) return false;
++  return true;
++}
++
++// ── withdrawals ─────────────────────────────────────────────────────────────
++
++/** The gateway a withdrawal went through. Older rows have no `provider`; if
++ *  they carry Paystack references they're Paystack ones. */
++export function withdrawalProvider(w: Withdrawal): string | null {
++  if (w.provider) return w.provider;
++  if (w.paystack_transfer_code || w.paystack_transfer_ref || w.paystack_recipient_code) return 'paystack';
++  return null;
++}
++
++/** Gateway-neutral transfer reference (Korapay or Paystack). */
++export function withdrawalTransferRef(w: Withdrawal): string | null {
++  return w.provider_transfer_ref || w.paystack_transfer_ref || null;
++}
++
++export function withdrawalTransferCode(w: Withdrawal): string | null {
++  return w.provider_transfer_code || w.paystack_transfer_code || null;
++}
++
++// ── formatting ──────────────────────────────────────────────────────────────
++
++/** "485000.00" → "₦485,000.00". "—" for missing / invalid. */
++export function formatNgn(value: string | number | null | undefined): string {
++  if (value === null || value === undefined || value === '') return '—';
++  const n = Number(value);
++  if (Number.isNaN(n)) return '—';
++  const [whole, dec] = Math.abs(n).toFixed(2).split('.');
++  return `${n < 0 ? '-' : ''}₦${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${dec}`;
++}
++
++/** "21 Dec 2026, 14:05" — "" for missing / invalid. */
++export function fmtDateTime(iso: unknown): string {
++  const day = fmtDate(iso);
++  if (!day || typeof iso !== 'string') return '';
++  const d = new Date(iso);
++  const hh = String(d.getHours()).padStart(2, '0');
++  const mm = String(d.getMinutes()).padStart(2, '0');
++  return `${day}, ${hh}:${mm}`;
++}

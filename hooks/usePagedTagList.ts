@@ -1,7 +1,8 @@
 /**
  * hooks/usePagedTagList.ts
  *
- * An offset-paginated list from a tags endpoint (global tags, tag groups),
+ * An offset-paginated list from a tags endpoint (global tags, tag groups) —
+ * also used for withdrawals, whose rows have string (UUID) ids —
  * with SERVER-SIDE search: the typed text is sent to the endpoint after a
  * short pause and the list reloads from the first page, so a tag on a page
  * that was never loaded can still be found. Scrolling to the end loads the
@@ -28,7 +29,7 @@ import { TagPage } from '@/types/tags';
 const PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 400;
 
-function mergeById<T extends { id: number }>(prev: T[], incoming: T[]): T[] {
+function mergeById<T extends { id: number | string }>(prev: T[], incoming: T[]): T[] {
   const seen = new Set(prev.map((r) => r.id));
   const merged = [...prev];
   for (const row of incoming) {
@@ -40,7 +41,7 @@ function mergeById<T extends { id: number }>(prev: T[], incoming: T[]): T[] {
   return merged;
 }
 
-export function usePagedTagList<T extends { id: number }>(
+export function usePagedTagList<T extends { id: number | string }>(
   fetchPage: (accessToken: string, params: ListParams) => Promise<TagPage<T>>,
   label: string,
   search: string = '',

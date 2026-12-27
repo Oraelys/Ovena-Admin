@@ -25,6 +25,7 @@
  * figures are shown as plain text instead.
  */
 
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -287,6 +288,7 @@ function buildAttentionItems(s: AdminDashboardStats): AttentionItem[] {
           ? `${formatNgnCompact(amount)} waiting`
           : undefined,
       count: s.withdrawals.pending_or_processing_count,
+      onPress: () => router.push('/ops/finance/withdrawals' as any),
     });
   }
   if (s.drivers) {

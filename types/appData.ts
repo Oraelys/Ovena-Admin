@@ -152,9 +152,16 @@ export interface Withdrawal {
   batch_date: string; // date-only, e.g. "2026-07-18"
   retry_count: number;
   max_retries: number;
-  paystack_transfer_code: string | null;
-  paystack_transfer_ref: string | null;
-  paystack_recipient_code: string | null;
+  /** Gateway that carries the transfer: "paystack" | "korapay". Added with
+   *  multi-gateway payouts — rows from before it may not have it. */
+  provider?: string | null;
+  provider_transfer_code?: string | null;
+  provider_transfer_ref?: string | null;
+  /** Legacy Paystack-only fields — still present on older rows. Read the
+   *  provider_* ones first (see utils/payments.ts). */
+  paystack_transfer_code?: string | null;
+  paystack_transfer_ref?: string | null;
+  paystack_recipient_code?: string | null;
   ledger_role: string;
   failure_reason: string | null;
   requested_at: string;

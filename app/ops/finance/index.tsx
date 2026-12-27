@@ -7,7 +7,15 @@
  *     hooks/useFinanceDashboard — revenue (today / week / month), payouts
  *     (pending / completed), platform earnings. Pull to refresh.
  *
- *  2. Finance actions, all wired through services/actionsApi.ts:
+ *  2. Payment gateways (Paystack + Korapay) — which gateway takes checkouts
+ *     and sends payouts, each gateway's mode / capabilities / masked keys,
+ *     the server's warnings, a routing switch (OWNER / ADMIN), and a bank-list
+ *     sync. See components/finance/PaymentGatewaysSection.tsx.
+ *
+ *  3. Withdrawals — a link to app/ops/finance/withdrawals.tsx, the payout list
+ *     with the gateway and transfer reference of every withdrawal.
+ *
+ *  4. Finance actions, all wired through services/actionsApi.ts:
  *       - Credit a customer's wallet   (POST users/{id}/credit-wallet/)
  *       - Look up + change a restaurant's commission rate
  *         (GET/POST employees/businesses/{id}/commission/)
@@ -23,6 +31,7 @@
  */
 
 import React, { useCallback, useState } from 'react';
+import { Ionicons } from '@expo/vector-icons';
 import {
   ActivityIndicator,
   Alert,
@@ -34,15 +43,17 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Stack } from 'expo-router';
+import { Stack, router } from 'expo-router';
 
 import { BusinessIdField, UserIdField } from '@/components/enforcement/pickers';
+import { PaymentGatewaysSection } from '@/components/finance/PaymentGatewaysSection';
 import ScreenWrapper from '@/components/ScreenWrapper';
 import { Skeleton } from '@/components/Skeleton';
 import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { Spacing, Radius, FontFamily } from '@/constants/theme';
 import { useFinanceDashboard } from '@/hooks/useFinanceDashboard';
+import { usePaymentGateways } from '@/hooks/usePaymentGateways';
 import {
   creditUserWallet,
   fetchBusinessCommission,
@@ -80,6 +91,7 @@ export default function FinanceScreen() {
   const { colors } = useTheme();
   const { data, loading, refreshing, error, forbidden, refresh, reload } =
     useFinanceDashboard();
+  const gateways = usePaymentGateways();
 
   return (
     <ScreenWrapper>
@@ -88,7 +100,15 @@ export default function FinanceScreen() {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing || gateways.refreshing}
+            onRefresh={() => {
+              refresh();
+              gateways.refresh();
+            }}
+          />
+        }
       >
         {loading ? (
           <DashboardSkeleton />
@@ -109,6 +129,28 @@ export default function FinanceScreen() {
         ) : data ? (
           <Dashboard data={data} colors={colors} />
         ) : null}
+
+        <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>Payment gateways</Text>
+        <PaymentGatewaysSection state={gateways} />
+
+        <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>Withdrawals</Text>
+        <Pressable
+          onPress={() => router.push('/ops/finance/withdrawals' as any)}
+          style={({ pressed }) => [
+            styles.card,
+            styles.linkCard,
+            { backgroundColor: colors.surfaceContainer, borderColor: colors.borderSubtle, opacity: pressed ? 0.85 : 1 },
+          ]}
+        >
+          <Ionicons name="wallet-outline" size={22} color={colors.onSurface} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[styles.cardTitle, { color: colors.onSurface }]}>All withdrawals</Text>
+            <Text style={[styles.helper, { color: colors.onSurfaceVariant }]}>
+              Every payout, with the gateway that sent it and its transfer reference.
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.onSurfaceVariant} />
+        </Pressable>
 
         <Text style={[styles.sectionTitle, { color: colors.onSurface }]}>Actions</Text>
         <CreditWalletCard colors={colors} onSuccess={refresh} />
@@ -387,7 +429,7 @@ function CommissionCard({ colors }: { colors: Colors }) {
       try {
         const c = await fetchBusinessCommission(id, tokens.accessToken);
         setLoaded(c);
-        setRateInput(c.commission_rate);
+        setRateInput(String(c.commission_rate));
       } catch (err) {
         console.error(`${LOG_TAG} ❌ commission lookup failed`, err);
         setLoaded(null);
@@ -426,7 +468,7 @@ function CommissionCard({ colors }: { colors: Colors }) {
         Number(rate).toFixed(2),
         tokens.accessToken,
       );
-      setSavedMsg(res.detail);
+      setSavedMsg(res.detail ?? null);
       await lookup(String(loaded.business_id)); // re-fetch so the UI shows server truth
     } catch (err) {
       console.error(`${LOG_TAG} ❌ commission update failed`, err);
@@ -563,6 +605,7 @@ const inputStyle = (colors: Colors) => [
 
 const styles = StyleSheet.create({
   content: { gap: Spacing.md, paddingBottom: Spacing.xl, paddingHorizontal: Spacing.gutter },
+  linkCard: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
   sectionTitle: { fontFamily: FontFamily.heading, fontSize: 16, fontWeight: '700', marginTop: Spacing.sm },
   row: { flexDirection: 'row', justifyContent: 'space-between', gap: Spacing.sm },
   inlineRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },

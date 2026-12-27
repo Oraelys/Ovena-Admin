@@ -70,6 +70,9 @@ import {
   CreditWalletPayload,
   CreditWalletResponse,
   UpdateCommissionResponse,
+  BankSyncResponse,
+  UpdateRoutingPayload,
+  UpdateRoutingResponse,
 } from "../types/finance";
 import {
   SendNotificationBody,
@@ -684,7 +687,7 @@ class FinanceActionsApiError extends Error {
 // surface as FinanceActionsApiError — the shared postOrPutJSON above throws
 // CouponsActionsApiError, which would mislabel the origin of a finance error.
 async function financeRequest<T>(
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PATCH",
   endpoint: string,
   accessToken: string,
   body?: Record<string, unknown>,
@@ -725,10 +728,8 @@ async function financeRequest<T>(
       `${LOG_TAG} ❌ Failed [${method} ${endpoint}]:`,
       JSON.stringify(data, null, 2),
     );
-    const message =
-      data?.message ??
-      data?.detail ??
-      `Request failed (${res.status}) for ${endpoint}`;
+    // message → detail → flattened DRF field errors → generic.
+    const message = enforcementErrorMessage(data, res.status, endpoint);
     throw new FinanceActionsApiError(message, res.status, endpoint);
   }
 
@@ -760,6 +761,59 @@ export async function creditUserWallet(
     `${LOG_TAG} ✅ Wallet credited [user ${userId}] — ⚠️ UNVERIFIED SHAPE:`,
     JSON.stringify(data, null, 2),
   );
+  return data;
+}
+
+// ── PATCH /api/admin/payments/gateways/ ─────────────────────────────────────
+// Switches which gateway takes NEW checkouts and/or sends payouts. OWNER and
+// ADMIN only (a 403 for anyone else surfaces as the backend's own message).
+// A 400 comes back when the target gateway isn't configured or when neither
+// field is supplied. Takes effect immediately for real money, so the screen
+// confirms first; this function refuses an empty request itself.
+// ⚠️ The response's `config` is shown empty in the backend notes — callers
+// re-fetch the config when it has no gateways.
+export async function updatePaymentRouting(
+  payload: UpdateRoutingPayload,
+  accessToken: string,
+): Promise<UpdateRoutingResponse> {
+  const endpoint = "/api/admin/payments/gateways/";
+  const body: Record<string, unknown> = {};
+  if (payload.checkout_provider) body.checkout_provider = payload.checkout_provider;
+  if (payload.payout_provider) body.payout_provider = payload.payout_provider;
+  if (Object.keys(body).length === 0) {
+    throw new FinanceActionsApiError(
+      "Choose a checkout or payout provider to switch.",
+      400,
+      endpoint,
+    );
+  }
+
+  const data = await financeRequest<UpdateRoutingResponse>(
+    "PATCH",
+    endpoint,
+    accessToken,
+    body,
+  );
+  console.log(
+    `${LOG_TAG} ✅ Payment routing updated — response:`,
+    JSON.stringify({ detail: data.detail, updated: data.updated }),
+  );
+  return data;
+}
+
+// ── GET /api/admin/banks/sync/ ───────────────────────────────────────────────
+// A GET that DOES something: pulls Paystack's bank list into Bank and — when
+// both Korapay keys are configured — fills in Bank.korapay_code wherever
+// Korapay's code differs from Paystack's. Idempotent; response is just
+// { detail: "Successfully synced banks." }. Can take a few seconds (two
+// outbound calls), so callers show a spinner.
+export async function syncBanks(accessToken: string): Promise<BankSyncResponse> {
+  const data = await financeRequest<BankSyncResponse>(
+    "GET",
+    "/api/admin/banks/sync/",
+    accessToken,
+  );
+  console.log(`${LOG_TAG} 🏦 Banks synced — response:`, JSON.stringify(data));
   return data;
 }
 

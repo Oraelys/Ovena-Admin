@@ -54,7 +54,9 @@ import {
   SuspensionFilters,
 } from "../types/enforcement";
 import { DriverDocument, ManagedDriver } from "../types/driverManagement";
-import { FinanceDashboard } from "../types/finance";
+import { FinanceDashboard,
+  PaymentGatewayConfig,
+} from "../types/finance";
 import { normalizeRole } from "../utils/roles";
 
 const BASE_URL = "https://ovena-backend-production.up.railway.app";
@@ -285,6 +287,82 @@ export async function fetchFinanceDashboard(
     JSON.stringify(data, null, 2),
   );
   return data;
+}
+
+// ── GET /api/admin/payments/gateways/ ────────────────────────────────────────
+//
+// Which payment gateway (Paystack / Korapay) takes checkouts and sends
+// payouts, plus each gateway's mode, capabilities and masked keys.
+// Roles: OWNER, ADMIN, SUPERVISOR, OPERATIONS — anyone else gets a 403
+// (hooks/usePaymentGateways turns that into a "no access" state). Fetched on
+// demand, not in the bootstrap. The matching PATCH is in actionsApi.ts.
+//
+// Key previews are already masked by the server, but the log still prints
+// only modes and routing, never the previews.
+export async function fetchPaymentGateways(
+  accessToken: string,
+): Promise<PaymentGatewayConfig> {
+  const endpoint = "/api/admin/payments/gateways/";
+  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+  const data = await getJSON<PaymentGatewayConfig>(endpoint, accessToken);
+  console.log(
+    `${LOG_TAG} 🏦 payment gateways — routing:`,
+    JSON.stringify(data?.active_routing),
+    "| modes:",
+    JSON.stringify(
+      Object.fromEntries(
+        Object.entries(data?.gateways ?? {}).map(([k, g]) => [
+          k,
+          `${g.mode}${g.configured ? "" : " (not configured)"}`,
+        ]),
+      ),
+    ),
+    "| warnings:",
+    JSON.stringify(data?.warnings ?? []),
+  );
+  return data;
+}
+
+// ── GET /api/admin/withdrawals/ and /{withdrawal_id}/ ────────────────────────
+//
+// The bootstrap already loads page 1 of the list; the Withdrawals screen
+// (app/ops/finance/withdrawals.tsx) pages through it itself. Rows now carry
+// `provider`, `provider_transfer_code` and `provider_transfer_ref` next to the
+// older paystack_* fields. No filter / search params are documented, so none
+// are sent — the screen filters the loaded rows.
+export async function fetchWithdrawalsPage(
+  accessToken: string,
+  { limit = 20, offset = 0 }: { limit?: number; offset?: number; search?: string } = {},
+): Promise<PaginatedResponse<Withdrawal>> {
+  const endpoint = `/api/admin/withdrawals/?limit=${limit}&offset=${offset}`;
+  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+  const page = await getJSON<PaginatedResponse<Withdrawal>>(endpoint, accessToken);
+  if (offset === 0) {
+    const first = page.results[0];
+    console.log(
+      `${LOG_TAG} 💸 withdrawals (${page.count} total) — first row provider fields:`,
+      JSON.stringify(
+        first
+          ? {
+              provider: first.provider,
+              provider_transfer_code: first.provider_transfer_code,
+              provider_transfer_ref: first.provider_transfer_ref,
+              paystack_transfer_ref: first.paystack_transfer_ref,
+            }
+          : null,
+      ),
+    );
+  }
+  return page;
+}
+
+export async function fetchWithdrawal(
+  withdrawalId: string,
+  accessToken: string,
+): Promise<Withdrawal> {
+  const endpoint = `/api/admin/withdrawals/${withdrawalId}/`;
+  console.log(`${LOG_TAG} 🌐 GET →`, endpoint);
+  return getJSON<Withdrawal>(endpoint, accessToken);
 }
 
 // ── GET /api/admin/settings/ ─────────────────────────────────────────────────
