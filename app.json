@@ -50,7 +50,8 @@
           }
         ]
       ],
-      "@react-native-firebase/auth"
+      "@react-native-firebase/auth",
+      "./plugins/withMavenMirror"
     ],
     "experiments": {
       "typedRoutes": true,
